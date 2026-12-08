@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import subprocess
 import sys
 import threading
 from contextlib import suppress
@@ -134,6 +135,7 @@ async def run_in_child(
         stdout=asyncio.subprocess.PIPE,
         # stderr 不接管道：让它照原样进 _app.log，native 库的唠叨不会撑满管道把工人卡死
         stderr=None,
+        **({"creationflags": subprocess.CREATE_NO_WINDOW} if sys.platform == "win32" else {}),
     )
     detailed_logs.event('asr.worker_started', worker_pid=process.pid, model=model_name, use_gpu=use_gpu, requested_backend=gpu_backend, resolved_backend=resolved_backend)
     _active_workers.add(process)

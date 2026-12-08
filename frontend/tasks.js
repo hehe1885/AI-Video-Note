@@ -9,6 +9,7 @@ let maxConcurrentTasks = DEFAULT_MAX_CONCURRENT_TASKS;
 const ACTIVE_SLOT_STATUSES = new Set(['pending', 'queued', 'processing', 'cancelling']);
 const LIVE_UI_STATUSES = new Set(['pending', 'queued', 'processing', 'cancelling', 'awaiting_agent']);
 const activeTasksMap = new Map();
+let activeTasksMutationEpoch = 0;
 
 function formatConcurrencyText(text, ...args) {
     const template = window.AIVideoNoteI18n?.translate?.(text) || text;
@@ -64,6 +65,8 @@ function syncConcurrencyControls() {
     if (typeof setSourceControlsDisabled === 'function') setSourceControlsDisabled(busy);
     const submitBtn = typeof byId === 'function' ? byId('submitBtn') : null;
     if (submitBtn) submitBtn.disabled = busy;
+    const restartBtn = typeof byId === 'function' ? byId('restartBtn') : null;
+    if (restartBtn) restartBtn.disabled = busy;
     const density = typeof byId === 'function' ? byId('screenshotDensity') : null;
     if (density && typeof timedScreenshotEnabled === 'function') {
         density.disabled = busy || timedScreenshotEnabled();
@@ -91,6 +94,7 @@ function upsertActiveTaskState(taskId, task) {
         const prev = activeTasksMap.get(taskId) || {};
         const merged = {...prev, ...task, task_id: taskId};
         activeTasksMap.set(taskId, merged);
+        activeTasksMutationEpoch += 1;
         if (typeof backgroundTaskSnapshot !== 'undefined' && backgroundTaskSnapshot instanceof Map) {
             backgroundTaskSnapshot.set(taskId, {
                 status: merged.status,
@@ -100,6 +104,8 @@ function upsertActiveTaskState(taskId, task) {
         }
     } else if (!activeTasksMap.delete(taskId)) {
         return;
+    } else {
+        activeTasksMutationEpoch += 1;
     }
     syncConcurrencyControls();
     if (!(typeof isSubmitting !== 'undefined' && isSubmitting) && typeof resetSubmitLabel === 'function') resetSubmitLabel();
@@ -108,6 +114,7 @@ function upsertActiveTaskState(taskId, task) {
 
 function removeActiveTaskState(taskId) {
     if (!taskId || !activeTasksMap.delete(taskId)) return;
+    activeTasksMutationEpoch += 1;
     syncConcurrencyControls();
     if (!(typeof isSubmitting !== 'undefined' && isSubmitting) && typeof resetSubmitLabel === 'function') resetSubmitLabel();
     if (typeof renderActiveTasksBadge === 'function') renderActiveTasksBadge();
@@ -166,13 +173,15 @@ async function pollTask(taskId) {
             await completeTask(task.result, task.elapsed_seconds, task.download_name);
             return;
         }
-        if (byId('agentResultPanel')) byId('agentResultPanel').hidden = !task.agent_runtime;
-            if (task.agent_runtime) showAgentRunSummary(task);
         if (task.status === 'failed') {
+            if (byId('agentResultPanel')) byId('agentResultPanel').hidden = !task.agent_runtime;
+            if (task.agent_runtime) showAgentRunSummary(task);
             failTask(task.error || '后端未提供失败原因', task.elapsed_seconds);
             return;
         }
         if (task.status === 'cancelled') {
+            if (byId('agentResultPanel')) byId('agentResultPanel').hidden = !task.agent_runtime;
+            if (task.agent_runtime) showAgentRunSummary(task);
             markTaskCancelled(
                 '任务已取消；已生成的中间文件仍保留在工作目录',
                 task.elapsed_seconds
@@ -330,7 +339,7 @@ async function completeTask(result, elapsedSeconds = null, downloadName = '') {
     setTaskState('completed', result?.export_warning ? '已完成（保存失败）' : result?.screenshot_warning ? '已完成（配图失败）' : (isTranscriptTask ? '转录完成' : '已完成'));
     byId('networkState').textContent = '任务完成';
     addLog(isTranscriptTask ? '带时间轴字幕稿已生成' : '视频笔记已生成', 'success');
-    if (!atConcurrentTaskLimit()) setSubmitButton(false, isTranscriptTask ? '再次转写' : '重新生成笔记');
+    if (!isSubmitting && !atConcurrentTaskLimit()) setSubmitButton(false, isTranscriptTask ? '再次转写' : '重新生成笔记');
     const completionWarning = result?.export_warning || result?.screenshot_warning;
     showToast(completionWarning || (isTranscriptTask ? '字幕稿已生成' : '视频笔记已生成'), completionWarning ? 'warning' : 'success');
     loadRecentTasks(true);
@@ -350,7 +359,7 @@ function failTask(message, elapsedSeconds = null) {
     byId('taskErrorMessage').textContent = message;
     byId('networkState').textContent = '任务已停止';
     addLog(`任务失败：${message}`, 'error');
-    if (!atConcurrentTaskLimit()) setSubmitButton(false, '继续生成');
+    if (!isSubmitting && !atConcurrentTaskLimit()) setSubmitButton(false, '继续生成');
     showToast(message, 'error');
     loadRecentTasks(true);
     refreshWhisperModelHints();
@@ -442,7 +451,7 @@ function markTaskCancelled(message, elapsedSeconds = null) {
     byId('taskErrorMessage').textContent = message;
     byId('networkState').textContent = '任务已取消';
     addLog(message, 'warning');
-    if (!atConcurrentTaskLimit()) setSubmitButton(false, '继续生成');
+    if (!isSubmitting && !atConcurrentTaskLimit()) setSubmitButton(false, '继续生成');
     showToast('任务已取消', 'info');
     loadRecentTasks(true);
     refreshWhisperModelHints();
@@ -477,10 +486,13 @@ function setSourceControlsDisabled(disabled) {
     if (byId('clearVideoUrlBtn')) byId('clearVideoUrlBtn').disabled = disabled;
     byId('localFile').disabled = disabled;
     byId('summaryStyle').disabled = disabled;
+    if (byId('noteLanguage')) byId('noteLanguage').disabled = disabled;
     byId('timelineMode').disabled = disabled;
     byId('aiCommentary').disabled = disabled;
+    if (byId('sourceLinkPosition')) byId('sourceLinkPosition').disabled = disabled;
     byId('textDetail').disabled = disabled;
-    byId('visionScreenshots').disabled = disabled || visionCapability !== 'supported' || timedScreenshotEnabled() || selectedScreenshotDensity() === 'none';
+    const agentMode = typeof isAgentMode === 'function' && isAgentMode();
+    byId('visionScreenshots').disabled = disabled || (!agentMode && visionCapability !== 'supported') || timedScreenshotEnabled() || selectedScreenshotDensity() === 'none';
     byId('retryVisionCheckBtn').disabled = disabled;
     byId('formatSelect').disabled = disabled;
     byId('imageLayoutSelect').disabled = disabled;
@@ -495,11 +507,13 @@ function setSourceControlsDisabled(disabled) {
     });
     byId('obsidianTags').disabled = disabled;
     byId('obsidianCallouts').disabled = disabled;
+    if (byId('obsidianProperties')) byId('obsidianProperties').disabled = disabled;
     renderSelectedModelPaths();
     byId('reasoningEffort').disabled = disabled;
     byId('noteSaveDirectory').disabled = disabled;
     renderNoteSaveLocation();
     if (byId('processingMode')) byId('processingMode').disabled = disabled;
+    if (byId('transcriptReviewMode')) byId('transcriptReviewMode').disabled = disabled;
     document.querySelectorAll?.('input[name="processingMode"], input[name="outputMode"]').forEach((input) => {
         input.disabled = disabled;
     });
@@ -508,7 +522,7 @@ function setSourceControlsDisabled(disabled) {
 function setSubmitButton(loading, label) {
     const button = typeof byId === 'function' ? byId('submitBtn') : null;
     if (!button) return;
-    button.disabled = Boolean(loading || atConcurrentTaskLimit());
+    button.disabled = Boolean(loading || (typeof isSubmitting !== 'undefined' && isSubmitting) || atConcurrentTaskLimit());
     button.classList?.toggle?.('is-loading', loading);
     const textEl = button.querySelector?.('.btn-text');
     if (textEl) textEl.textContent = formatConcurrencyText(label);
@@ -535,7 +549,7 @@ function resetSubmitLabel(sourceChanged = false) {
     );
     const continueGeneration = canReuseViewedSource && ['failed', 'cancelled'].includes(currentTaskStatus);
     if (continueGeneration) {
-        if (!atConcurrentTaskLimit()) setSubmitButton(false, '继续生成');
+        if (!isSubmitting && !atConcurrentTaskLimit()) setSubmitButton(false, '继续生成');
         return;
     }
     setSubmitButton(false, isTranscriptMode()

@@ -160,7 +160,12 @@ class DouyinLoginManager:
                 "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
             )
             try:
-                subprocess.run(["powershell", "-NoProfile", "-Command", script], capture_output=True, timeout=15)
+                subprocess.run(
+                    ["powershell", "-NoProfile", "-Command", script],
+                    capture_output=True,
+                    timeout=15,
+                    creationflags=subprocess.CREATE_NO_WINDOW,
+                )
             except Exception:
                 pass
             return
@@ -200,7 +205,7 @@ class DouyinLoginManager:
             session.message = "抖音浏览器窗口已被关闭"
             return self._describe()
         if time.time() - session.started_at > SESSION_TTL_SECONDS:
-            self._terminate_browser()
+            await asyncio.to_thread(self._terminate_browser)
             return {"ok": False, "state": "timeout", "cookies": None, "message": "浏览器验证超时"}
         try:
             cookies = await asyncio.wait_for(self._fetch_cookies(), timeout=5)
@@ -213,13 +218,17 @@ class DouyinLoginManager:
             asyncio.create_task(self.cancel())
         return self._describe()
 
+    @staticmethod
+    def _cdp_version(port: int) -> dict[str, Any]:
+        with _CDP_OPENER.open(f"http://127.0.0.1:{port}/json/version", timeout=2) as response:
+            return json.loads(response.read().decode("utf-8"))
+
     async def _fetch_cookies(self) -> dict[str, str]:
         session = self.session
         if not session:
             return {}
         try:
-            with _CDP_OPENER.open(f"http://127.0.0.1:{session.cdp_port}/json/version", timeout=2) as response:
-                version = json.loads(response.read().decode("utf-8"))
+            version = await asyncio.to_thread(self._cdp_version, session.cdp_port)
         except Exception:
             return {}
         try:
@@ -248,8 +257,7 @@ class DouyinLoginManager:
         process = session.process
         if process and process.poll() is None:
             try:
-                with _CDP_OPENER.open(f"http://127.0.0.1:{session.cdp_port}/json/version", timeout=2) as response:
-                    version = json.loads(response.read().decode("utf-8"))
+                version = await asyncio.to_thread(self._cdp_version, session.cdp_port)
                 async with websockets.connect(version["webSocketDebuggerUrl"], proxy=None) as ws:
                     await ws.send(json.dumps({"id": 1, "method": "Browser.close"}))
                     await asyncio.sleep(0.3)
@@ -260,7 +268,7 @@ class DouyinLoginManager:
                     process.terminate()
                 except OSError:
                     pass
-        self._kill_profile_browsers(session.profile_dir)
+        await asyncio.to_thread(self._kill_profile_browsers, session.profile_dir)
         if not session.cookies:
             self.session = None
         return {"ok": True, "message": "抖音登录会话已结束"}

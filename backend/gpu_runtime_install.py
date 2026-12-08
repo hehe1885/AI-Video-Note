@@ -122,7 +122,13 @@ def _run_admin_helper(root: Path, job_id: str, progress, script: Path):
             raise RuntimeError('管理员确认或安装等待超时，请等待系统窗口结束后重新检测')
         time.sleep(0.25)
     if result.is_file():
-        last = json.loads(result.read_text(encoding='utf-8-sig'))
+        for attempt in range(3):
+            try:
+                last = json.loads(result.read_text(encoding='utf-8-sig'))
+                break
+            except (OSError, ValueError):
+                if attempt < 2:
+                    time.sleep(0.05)
     if process.returncode != 0 or last.get('status') != 'completed':
         raise RuntimeError(last.get('error') or '管理员确认已取消，或系统安装未完成；可重试或查看手动安装说明')
 

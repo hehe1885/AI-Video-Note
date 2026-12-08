@@ -29,7 +29,7 @@ from backend import update_check
 from backend.runtime_revision import CODE_REVISION
 from backend.update_check import GITHUB_LATEST_RELEASE_API, version_tuple
 
-VERSION = "1.0.4"
+VERSION = "1.1.0"
 DEFAULT_PORT = 8765
 PORT_SCAN_RANGE = 20
 START_TIMEOUT_SECONDS = 60
@@ -133,6 +133,7 @@ def start_server(port: int) -> tuple[Any, threading.Thread]:
         timeout_graceful_shutdown=5,
     )
     server = uvicorn.Server(config)
+    server.request_shutdown = lambda: setattr(server, "should_exit", True)
     async def serve():
         loop = asyncio.get_running_loop()
         server.request_shutdown = lambda: asyncio.run_coroutine_threadsafe(
@@ -183,6 +184,8 @@ def print_banner(url: str, workspace: Path) -> None:
 def run_console(url: str, workspace: Path, port: int) -> int:
     print_banner(url, workspace)
     print("  正在启动服务，请稍候…", flush=True)
+    server = None
+    server_thread = None
     try:
         server, server_thread = start_server(port)
         if not wait_healthy(url, mode=RUN_MODE, version=VERSION):
@@ -193,8 +196,10 @@ def run_console(url: str, workspace: Path, port: int) -> int:
             time.sleep(0.2)
     except KeyboardInterrupt:
         print("\n已退出。再见！")
-        server.request_shutdown()
-        server_thread.join(15)
+        if server is not None:
+            server.request_shutdown()
+        if server_thread is not None:
+            server_thread.join(15)
     except Exception as error:
         print(f"\n启动失败：{error}")
         input("按回车键退出…")
@@ -444,6 +449,8 @@ def run_tray(url: str, workspace: Path, server: Any) -> int:
         )
     except Exception:
         pass  # 通知注册失败不影响服务
+    if server.should_exit:
+        return 2 if action["restart"] else 0
     def watch_server():
         previous_language = load_language(workspace)
         while not server.should_exit:
@@ -452,6 +459,9 @@ def run_tray(url: str, workspace: Path, server: Any) -> int:
             if current_language != previous_language:
                 previous_language = current_language
                 icon.update_menu()
+        deadline = time.monotonic() + 5.0
+        while getattr(icon, "_running", True) is False and time.monotonic() < deadline:
+            time.sleep(0.05)
         icon.stop()
     threading.Thread(target=watch_server, daemon=True).start()
     icon.run()
@@ -597,7 +607,7 @@ def main():
     if any(flag in sys.argv for flag in ('--gpu-probe', '--asr-child', '--video-codec-probe', '--gpu-video-worker', '--gpu-runtime-probe')):
         return application_main()
     # Direct python.exe launches also detach into the tray on Windows.
-    if sys.platform == 'win32' and not is_frozen() and '--console' not in sys.argv and Path(sys.executable).name.lower() != 'pythonw.exe':
+    if sys.platform == 'win32' and not is_frozen() and '--console' not in sys.argv and '--tray' not in sys.argv and Path(sys.executable).name.lower() != 'pythonw.exe':
         command = launcher_command(no_browser='--no-browser' in sys.argv)
         subprocess.Popen(command, cwd=base_dir(), creationflags=subprocess.CREATE_NO_WINDOW)
         return 0

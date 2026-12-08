@@ -108,6 +108,8 @@ def preserve_reused_inputs(runtime, task_id: str) -> None:
         if other_id == task_id:
             continue
         other = runtime.tasks.get(other_id, {})
+        if other.get('_deleting'):
+            continue
         source, chain = _input_source(runtime, other_id, manifest)
         references_input = bool(source and (source.resolve().parent == directory or task_id in chain))
         job = runtime.running_jobs.get(other_id)

@@ -110,15 +110,16 @@
             }, 60000);
             received = true;
             const data = await readResponse(response, '缓存清理失败');
-            setMessage('缓存清理完成。', () => ` ${tr('已移除：')}${data.removed_count} · ${tr('未清理：')}${data.failed_count} · ${tr('预计释放空间：')}${sizes(data.reclaimed_bytes)}`
-                + (data.index_error ? ` ${tr('部分缓存记录未能更新，请刷新检查。')}` : ''));
+            const completed = () => ` ${tr('已移除：')}${data.removed_count} · ${tr('未清理：')}${data.failed_count} · ${tr('预计释放空间：')}${sizes(data.reclaimed_bytes)}`
+                + (data.index_error ? ` ${tr('部分缓存记录未能更新，请刷新检查。')}` : '');
+            setMessage('缓存清理完成。', completed);
             // Keep the completed result visible; refresh only the size inventory.
             if (node('storageDialog').open) {
                 try {
                     const refreshed = await readResponse(await fetchWithTimeout(`${API_BASE}/storage`, {cache:'no-store'}, 60000), '读取存储信息失败');
                     usage = refreshed; renderUsage();
+                    setMessage('缓存清理完成。', completed);
                 } catch (_) {
-                    const completed = message.detail;
                     setMessage('缓存清理完成。', () => completed() + ' ' + tr('统计刷新失败，请点击刷新统计。'));
                 }
             }

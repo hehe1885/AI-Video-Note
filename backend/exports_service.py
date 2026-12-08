@@ -58,6 +58,7 @@ async def get_task_transcript(app_services,
 
 
 async def get_image(app_services, task_id: str, filename: str) -> app_services.FileResponse:
+    app_services.ensure_task_loaded(task_id)
     if task_id not in app_services.tasks:
         raise app_services.HTTPException(status_code=404, detail="任务不存在")
     if app_services.Path(filename).name != filename:

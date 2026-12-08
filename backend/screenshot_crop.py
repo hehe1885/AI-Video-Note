@@ -106,51 +106,93 @@ def parse_json(text):
 def approved(data, proposal=False):
     return (proposal or data.get('approved') is True) and data.get('context_complete') is True and data.get('clearly_better') is True
 
+CROP_REVIEW_CONCURRENCY = 4
+
+
 async def crop_screenshots(summarizer,points,frames,should_abort=None,report=None,*,review=None,audit=None):
-    from .vision_screenshots import image_url,vision_complete
+    from .vision_screenshots import encode_image_urls,vision_complete
     audit=[] if audit is None else audit;selected=dict(frames)
     audit_start=len(audit)
     english=getattr(summarizer,'_note_language','zh-CN')=='en'
+    url_cache={}
+    concurrency=CROP_REVIEW_CONCURRENCY if review is None else 1
+
     async def complete(prompt,paths,schema):
         if should_abort and should_abort():raise asyncio.CancelledError()
         if review:response=await asyncio.wait_for(review(prompt,paths,schema),90)
         else:
-            urls=[await asyncio.to_thread(image_url,path) for path in paths]
+            urls=await encode_image_urls(paths,url_cache)
             response=await asyncio.wait_for(vision_complete(summarizer,prompt,urls,should_abort,
                 labels=['original full frame'] if len(paths)==1 else ['original full frame','proposed padded crop']),90)
         if should_abort and should_abort():raise asyncio.CancelledError()
         return parse_json(response)
-    for index,point in enumerate(points):
+
+    async def process_point(point):
         if should_abort and should_abort():raise asyncio.CancelledError()
         original=selected.get(point.time)
-        if original is None:continue
+        if original is None:return None,None
         prepared=None;accepted=False
         row={'event':'crop','policy':POLICY,'frame_time':point.time,'source_time':point.speech_time,
              'original':str(original),'accepted':False}
-        audit.append(row)
         try:
-            if report:await report(('Checking conservative region crop' if english else '正在保守核对截图裁剪区域')+f' ({index+1}/{len(points)})')
             proposal=await complete(proposal_prompt(point,english),[original],PROPOSE_SCHEMA)
             row['proposal']=proposal
             if not approved(proposal,True) or proposal.get('box') is None:
-                row['fallback']='keep_full';continue
+                row['fallback']='keep_full';return row,None
             prepared=await asyncio.to_thread(prepare_crop,original,proposal['box'])
-            if prepared is None:row['fallback']='geometry_guard';continue
+            if prepared is None:row['fallback']='geometry_guard';return row,None
             row['pixel_box']=prepared['pixel_box']
             check=await complete(review_prompt(point,english),[original,prepared['preview']],REVIEW_SCHEMA)
             row['review']=check
-            if not approved(check):row['fallback']='comparison_rejected';continue
+            if not approved(check):row['fallback']='comparison_rejected';return row,None
             backup=await asyncio.to_thread(keep_original,prepared)
             if should_abort and should_abort():raise asyncio.CancelledError()
-            selected[point.time]=prepared['preview'];accepted=True
+            accepted=True
             row.update(accepted=True,crop=str(prepared['preview']),original_backup=str(backup))
+            return row,prepared['preview']
         except asyncio.CancelledError:raise
         except Exception as exc:
             row.update(fallback='error_keep_full',error_type=type(exc).__name__)
+            return row,None
         finally:
             if prepared and not accepted:
                 try:prepared['preview'].unlink(missing_ok=True)
                 except OSError:pass
+
+    results=[None]*len(points)
+    if len(points)<=1 or concurrency<=1:
+        for index,point in enumerate(points):
+            if should_abort and should_abort():raise asyncio.CancelledError()
+            if selected.get(point.time) is None:continue
+            if report:await report(('Checking conservative region crop' if english else '正在保守核对截图裁剪区域')+f' ({index+1}/{len(points)})')
+            results[index]=await process_point(point)
+    else:
+        semaphore=asyncio.Semaphore(concurrency)
+        completed=0
+        if report:
+            await report(('Checking conservative region crop' if english else '正在并发核对截图裁剪区域')+f' (0/{len(points)})')
+
+        async def worker(index,point):
+            nonlocal completed
+            async with semaphore:
+                results[index]=await process_point(point)
+            completed+=1
+            if report:
+                await report(('Checking conservative region crop' if english else '正在保守核对截图裁剪区域')+f' ({completed}/{len(points)})')
+
+        jobs=[asyncio.create_task(worker(index,point)) for index,point in enumerate(points)]
+        try:
+            await asyncio.gather(*jobs)
+        finally:
+            for job in jobs:
+                if not job.done():job.cancel()
+            await asyncio.gather(*jobs,return_exceptions=True)
+
+    for point,outcome in zip(points,results):
+        if outcome is None:continue
+        row,cropped_path=outcome
+        if row is not None:audit.append(row)
+        if cropped_path is not None:selected[point.time]=cropped_path
     if report:
         rows=[row for row in audit[audit_start:] if row.get('event')=='crop']
         count=sum(row.get('accepted') is True for row in rows)

@@ -343,6 +343,7 @@ async def summarize_video(
     video_download_directory: str = "",
     prefer_subtitles: bool = True,
     processing_mode: str = "reuse",
+    transcript_review_mode: str = "both",
     bilibili_sessdata: str | None = None,
     bilibili_bili_jct: str | None = None,
     bilibili_buvid3: str | None = None,
@@ -390,6 +391,7 @@ async def summarize_video(
     payload: dict[str, Any] = {
         "video_url": video_url,
         "processing_mode": processing_mode,
+        "transcript_review_mode": transcript_review_mode,
         "generation_action": generation_action,
         "resume_task_id": resume_task_id,
         "summary_style": summary_style,
@@ -435,6 +437,7 @@ async def transcribe_video(
     gpu_backend: str = "cuda",
     prefer_subtitles: bool = True,
     processing_mode: str = "reuse",
+    transcript_review_mode: str = "both",
     bilibili_sessdata: str | None = None,
     bilibili_bili_jct: str | None = None,
     bilibili_buvid3: str | None = None,
@@ -462,6 +465,7 @@ async def transcribe_video(
         "generation_mode": "agent",
         "agent_execution": "manual",
         "processing_mode": processing_mode,
+        "transcript_review_mode": transcript_review_mode,
         "prefer_subtitles": prefer_subtitles,
         "whisper_model": whisper_model,
         "use_gpu": use_gpu,
@@ -477,13 +481,18 @@ async def transcribe_video(
     task_id = data.get("task_id")
     if not task_id:
         raise RuntimeError(f"后端未返回任务 ID：{data}")
+    from .transcript_review import review_enabled_for
     hint = f"转录任务已提交：{task_id}"
     if data.get("reused_task_id"):
         hint += f"（复用任务 {data['reused_task_id']} 的转录）"
+    if review_enabled_for(transcript_review_mode, "transcript"):
+        suffix = "，识别后进入 awaiting_agent；请领取校对任务、读取全部材料并上报 transcript issues，等待用户确认后导出。"
+    else:
+        suffix = "，已按设置跳过 AI 字幕校对，请用 wait_for_task 等待完成并用 get_transcript 读取字幕。"
     return {
         "ok": True,
         "task_id": task_id,
-        "hint": hint + "，识别后进入 awaiting_agent；请领取校对任务、读取全部材料并上报 transcript issues，等待用户确认后导出。",
+        "hint": hint + suffix,
     }
 
 

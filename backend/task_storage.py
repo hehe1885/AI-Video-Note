@@ -42,6 +42,12 @@ def update_manifest(directory: Path, update: Callable[[dict], bool | None]) -> b
     return True
 
 
+_RESERVED_WORKSPACE_NAMES = frozenset({
+    'tasks', 'audio', 'video', 'notes', 'transcripts',
+    '_model_cache', 'logs', 'bili_profile', 'douyin_profile',
+})
+
+
 def directory(workspace,task_id):
     root=Path(workspace).resolve()
     if not task_id or Path(task_id).name!=task_id or task_id in {'.','..'}:raise ValueError('非法任务 ID')
@@ -49,7 +55,9 @@ def directory(workspace,task_id):
     if grouped.parent!=(root/'tasks').resolve() or grouped.parent.parent!=root:raise ValueError('非法任务目录')
     legacy=(root/task_id).resolve()
     if legacy.parent!=root:raise ValueError('非法任务目录')
-    return grouped if grouped.exists() or not legacy.exists() else legacy
+    if task_id.lower() in _RESERVED_WORKSPACE_NAMES or grouped.exists() or not legacy.is_dir() or legacy.is_symlink():
+        return grouped
+    return legacy
 
 def directories(workspace):
     root=Path(workspace).resolve()

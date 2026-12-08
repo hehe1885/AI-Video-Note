@@ -29,6 +29,7 @@ def indexed_path(directory,workspace=None):
     if path.parent!=root.resolve() or path.suffix.lower() not in {'.mp4','.mkv','.webm','.m4s','.mov','.avi'}:return None
     return path
 def find_cached(directory,workspace=None,encoding=None):
+    import av
     try:
         path=indexed_path(directory,workspace)
         if path is None or not path.is_file():return None
@@ -38,7 +39,7 @@ def find_cached(directory,workspace=None,encoding=None):
         entry=read_index(directory.parent.parent,workspace).get(directory.name) or {}
         if not inspect_video(path) and entry.get('audio_state')!='source_silent':return None
         return path
-    except (OSError,ValueError):return None
+    except (OSError,ValueError,av.FFmpegError):return None
 def record_cache(directory,path,has_audio,*,source_url='',title='',height=720,storage_id='',workspace=None):
     root=directory.parent.parent;root.mkdir(parents=True,exist_ok=True)
     identifier=storage_id if re.fullmatch(r'[A-Za-z0-9_-]{1,128}',storage_id) else directory.name
@@ -57,7 +58,7 @@ def record_cache(directory,path,has_audio,*,source_url='',title='',height=720,st
             from .video_codecs import video_codec
             identity = video_codec(target)
             entry['video_codec'] = 'h265' if identity == av.codec.Codec('hevc','r').id else 'h264' if identity == av.codec.Codec('h264','r').id else 'other'
-        except (OSError,ValueError):
+        except (OSError,ValueError,av.FFmpegError):
             pass
         update_entries(root,'video',{directory.name:entry},workspace)
     return target

@@ -32,8 +32,10 @@ def ensure_quantizer(root: Path, download, cancel_event=None) -> Path:
     if not archive.is_file():
         download(URL,archive,cancel_event)
     with archive.open('rb') as stream:
-        if hashlib.file_digest(stream,'sha256').hexdigest()!=ARCHIVE_SHA256:
-            raise RuntimeError('量化工具校验失败，请重新下载固定版本工具')
+        digest=hashlib.file_digest(stream,'sha256').hexdigest()
+    if digest!=ARCHIVE_SHA256:
+        archive.unlink(missing_ok=True)
+        raise RuntimeError('量化工具校验失败，请重新下载固定版本工具')
     executable=folder/'whisper-quantize.exe'
     with zipfile.ZipFile(archive) as contents:
         for entry in contents.infolist():

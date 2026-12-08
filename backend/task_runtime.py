@@ -72,7 +72,7 @@ def task_elapsed_seconds(task: dict[str, Any]) -> float:
     if task.get("finished_at"):
         return float(task.get("elapsed_seconds") or 0)
     started = task.get("_started_monotonic")
-    return max(0.0, time.monotonic() - float(started)) if started is not None else 0.0
+    return max(0.0, time.monotonic() - float(started)) if started is not None else float(task.get("elapsed_seconds") or 0)
 
 
 def finish_task_timing(task: dict[str, Any]) -> float:

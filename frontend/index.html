@@ -8,7 +8,7 @@
          注意 hash 与 'unsafe-inline' 并存时后者会被忽略，必须整个替换。 -->
     <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'">
     <title>AI Video Note - 本地视频笔记</title>
-    <link rel="icon" href="/favicon.ico?v=ai-video-note-1.0.4">
+    <link rel="icon" href="/favicon.ico?v=ai-video-note-1.1.0">
     <script src="theme-bootstrap.js?v=20261011-2"></script>
     <link rel="stylesheet" href="style.css?v=20261117-1">
     <link rel="stylesheet" href="vendor/katex/katex.min.css">
@@ -22,9 +22,9 @@
 <div class="app-shell">
     <aside id="settingsSidebar" class="sidebar" aria-label="处理配置">
         <div class="brand">
-            <img class="brand-mark" src="/icon.png?v=ai-video-note-1.0.4" alt="" aria-hidden="true" width="40" height="40">
+            <img class="brand-mark" src="/icon.png?v=ai-video-note-1.1.0" alt="" aria-hidden="true" width="40" height="40">
             <div>
-                <h1>AI Video Note <span id="appVersion" class="app-version">v1.0.4</span></h1>
+                <h1>AI Video Note <span id="appVersion" class="app-version">v1.1.0</span></h1>
                 <p>个人视频及音频笔记工具</p>
             </div>
         </div>
@@ -273,6 +273,16 @@
                     <option value="restart" selected>重新识别字幕</option>
                 </select>
                 <small id="processingModeHint" class="sidebar-note">若粘贴的链接已有历史字幕，可直接使用；选择“重新识别字幕”则重新获取字幕，无字幕时进行语音识别。</small>
+            </label>
+            <label class="field" id="transcriptReviewModeField">
+                <span>AI 字幕核对</span>
+                <select id="transcriptReviewMode" aria-describedby="transcriptReviewModeHint">
+                    <option value="both" selected>都开启（笔记与字幕模式）</option>
+                    <option value="note">仅笔记模式开启</option>
+                    <option value="transcript">仅字幕模式开启</option>
+                    <option value="none">都不开启</option>
+                </select>
+                <small id="transcriptReviewModeHint" class="sidebar-note">开启后在生成笔记或导出字幕前调用 AI 校对错字与疑点；关闭则直接使用识别结果。</small>
             </label>
             <label class="field">
                 <span>语音识别模型设置</span>
@@ -942,18 +952,18 @@
 </dialog>
 
 <div id="toastRegion" class="toast-region" aria-live="polite" aria-atomic="true"></div>
-<script src="locales/en.js?v=20261116-3"></script>
-<script src="i18n.js?v=20261019-1"></script>
-<script src="api.js?v=20261013-2"></script>
-<script src="tasks.js?v=20261117-2"></script>
-<script src="settings.js?v=20261117-1"></script>
-<script src="gpu-runtime.js?v=20261016-1"></script>
-<script src="script.js?v=20261117-4"></script>
-<script src="date-picker.js?v=20261019-2"></script>
-<script src="transcript-review.js?v=20261117-2"></script>
-<script src="note-view.js?v=20261031-2"></script>
-<script src="note-tools.js?v=20261116-1"></script>
-<script src="storage-tools.js?v=20261031-2"></script>
+<script src="locales/en.js?v=20261207-1"></script>
+<script src="i18n.js?v=20261207-1"></script>
+<script src="api.js?v=20261206-2"></script>
+<script src="tasks.js?v=20261207-1"></script>
+<script src="settings.js?v=20261207-1"></script>
+<script src="gpu-runtime.js?v=20261207-1"></script>
+<script src="script.js?v=20261207-1"></script>
+<script src="date-picker.js?v=20261207-1"></script>
+<script src="transcript-review.js?v=20261207-1"></script>
+<script src="note-view.js?v=20261207-1"></script>
+<script src="note-tools.js?v=20261207-1"></script>
+<script src="storage-tools.js?v=20261207-1"></script>
 <script src="motion.js?v=20261019-7"></script>
 </body>
 </html>

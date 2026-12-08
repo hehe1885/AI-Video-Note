@@ -135,10 +135,13 @@ def inventory(runtime):
 
 
 def reclaimed_bytes(files):
-    counts = Counter(entry['signature'][:2] for entry in files)
+    def _file_id(entry):
+        sig = entry['signature']
+        return sig[:2] if sig[1] else entry['path']
+    counts = Counter(_file_id(entry) for entry in files)
     seen, amount = set(), 0
     for entry in files:
-        identity = entry['signature'][:2]
+        identity = _file_id(entry)
         if identity not in seen and entry['links'] <= counts[identity]: amount += entry['signature'][2]
         seen.add(identity)
     return amount

@@ -5,7 +5,10 @@ import hashlib
 from html import escape
 from io import BytesIO
 from pathlib import Path
+import re
 from urllib.parse import unquote, urlsplit
+
+_XML_INVALID_CHARS = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]')
 
 from lxml import etree
 from markdown_it import MarkdownIt
@@ -42,7 +45,7 @@ def build_enex_document(content, task_dir, title='视频笔记'):
     # ENML uses XHTML empty tags and does not allow code-fence language classes.
     parser.options['xhtmlOut'] = True
     parser.add_render_rule('image', image_rule)
-    html = parser.render(content)
+    html = _XML_INVALID_CHARS.sub('', parser.render(content))
     body = etree.fromstring(('<en-note>' + html + '</en-note>').encode(),
                             etree.XMLParser(resolve_entities=False, no_network=True))
     for element in body.iter():
@@ -56,7 +59,7 @@ def build_enex_document(content, task_dir, title='视频笔记'):
     stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
     root = etree.Element('en-export', {'export-date': stamp, 'application': 'AI-Video-Note', 'version': '1.0'})
     note = etree.SubElement(root, 'note')
-    etree.SubElement(note, 'title').text = str(title)
+    etree.SubElement(note, 'title').text = _XML_INVALID_CHARS.sub('', str(title))
     etree.SubElement(note, 'content').text = etree.CDATA(enml)
     etree.SubElement(note, 'created').text = stamp
     etree.SubElement(note, 'updated').text = stamp

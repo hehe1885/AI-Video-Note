@@ -44,6 +44,8 @@ def decoder_candidates(encoder, options):
 def video_codec(path):
     import av
     with av.open(str(path)) as media:
+        if not media.streams.video:
+            return None
         return media.streams.video[0].codec_context.codec.id
 
 def matches_policy(path, policy):

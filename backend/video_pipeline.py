@@ -146,7 +146,13 @@ async def _process_video_task(runtime, task_id: str, request) -> None:
         source_kind = (
             runtime.video_processor.detect_source(source_url) if source_url else runtime.VideoSource.LOCAL
         )
-        cookie = douyin_cookie if source_kind == runtime.VideoSource.DOUYIN else bili_cookie
+        cookie = (
+            douyin_cookie
+            if source_kind == runtime.VideoSource.DOUYIN
+            else bili_cookie
+            if source_kind == runtime.VideoSource.BILIBILI
+            else None
+        )
         # Playback uses the same per-request credentials; secrets remain memory-only.
         task['_review_audio_options'] = {'cookie': cookie, 'whisper_model': request.whisper_model}
         transcript_result = runtime.load_transcript_result(resume_dir) if resume_dir else None
@@ -396,12 +402,15 @@ async def _process_video_task(runtime, task_id: str, request) -> None:
             )
 
         if request.output == "transcript":
-            from .transcript_review import review_transcript_output
-            segments = await review_transcript_output(runtime, task_id, request, segments, title, resume_dir)
-            quality = runtime.transcript_quality(segments, float(info.get("duration") or 0))
-            transcript_result.update(segments=segments, quality=quality)
-            runtime.raise_if_cancel_requested(task)
-            await runtime.write_transcript_files(task_id, segments, transcript_result)
+            from .transcript_review import review_enabled_for, review_transcript_output
+            if review_enabled_for(getattr(request, "transcript_review_mode", "both"), "transcript"):
+                segments = await review_transcript_output(runtime, task_id, request, segments, title, resume_dir)
+                quality = runtime.transcript_quality(segments, float(info.get("duration") or 0))
+                transcript_result.update(segments=segments, quality=quality)
+                runtime.raise_if_cancel_requested(task)
+                await runtime.write_transcript_files(task_id, segments, transcript_result)
+            else:
+                task["logs"].append("已按设置跳过字幕模式 AI 字幕核对，直接导出字幕")
             # 正文只留在 transcript.json / transcript.md：result 会被 wait_for_task
             # 每 2 秒轮询一次并由 persist_task_runtime 反复落盘，不能放大文本
             # 归档读的是刚落盘的那份 transcript.md（与下载端点同一个文件），不在这里
@@ -472,44 +481,70 @@ async def _process_video_task(runtime, task_id: str, request) -> None:
             f"推理设置：{summarizer.describe_effort(request.reasoning_effort, request.summary_style)}"
         )
 
+        from .transcript_review import review_enabled_for
         reviewer = getattr(summarizer, "review_transcript", None)
-        if reviewer:
+        if reviewer and review_enabled_for(getattr(request, "transcript_review_mode", "both"), "note"):
             runtime.set_progress(task, 4, "AI字幕校对", 50, "正在校对字幕并生成修改建议")
             segments = await reviewer(runtime, task_id, segments, title, resume_directory=resume_dir, should_abort=should_abort)
             quality = runtime.transcript_quality(segments, float(info.get("duration") or 0))
             transcript_result.update(segments=segments, quality=quality)
             runtime.raise_if_cancel_requested(task)
+        elif reviewer:
+            task["logs"].append("已按设置跳过笔记模式 AI 字幕核对")
 
         screenshots: list[runtime.Path] = []
         screenshot_points = []
         screenshot_frames = {}
+        deferred_capture_task = None
+        deferred_capture_abort = False
+        screenshot_stage = "定时截图" if request.timed_screenshots else "AI 选择截图"
         density = request.screenshot_density or ("medium" if request.include_screenshots else "none")
         audio_only = is_local and runtime.Path(uploaded_path or "").suffix.lower() in {".mp3", ".m4a", ".wav", ".flac", ".aac", ".ogg", ".opus", ".wma"}
         if audio_only:
             task["logs"].append("当前输入为音频，生成文字笔记并跳过视频截图")
         if not audio_only and (request.timed_screenshots or density != "none"):
-            screenshot_stage = "定时截图" if request.timed_screenshots else "AI 选择截图"
             runtime.set_progress(task, 5, screenshot_stage, 50, f"正在准备每隔 {request.screenshot_interval} 秒截图" if request.timed_screenshots else "正在分析内容并选择截图时间")
 
             async def report_screenshot(message: str) -> None:
                 runtime.raise_if_cancel_requested(task)
                 runtime.set_progress(task, 5, screenshot_stage, 50, message)
 
+            sources = screenshot_sources(uploaded_path if is_local else None, source_url, info.get("bili_pages"))
+            preload_task = None
+            preload_abort = False
+
             try:
                 if request.timed_screenshots:
                     screenshot_points = runtime.interval_screenshots(segments, info.get("duration"), request.screenshot_interval)
                 else:
+                    # Overlap single-video preview download with LLM screenshot planning when visual verification is enabled.
+                    if request.vision_screenshots and not is_local and len(sources) == 1:
+                        preload_task = runtime.asyncio.create_task(
+                            prepare_screenshot_sources(
+                                runtime, request, task_id, sources, cookie,
+                                lambda: should_abort() or preload_abort, fallback_notes, title,
+                            )
+                        )
                     screenshot_points = await runtime.plan_screenshots(
                         summarizer, segments, density, should_abort, report_screenshot
                     )
                 runtime.raise_if_cancel_requested(task)
+                if not screenshot_points and preload_task is not None:
+                    preload_abort = True
+                    preload_task.cancel()
+                    await runtime.asyncio.gather(preload_task, return_exceptions=True)
+                    preload_task = None
                 if screenshot_points:
-                    sources = screenshot_sources(uploaded_path if is_local else None, source_url, info.get("bili_pages"))
-
-                    async def capture_frames(times):
+                    async def capture_frames(times, local_abort=None):
+                        abort_check = (lambda: should_abort() or local_abort()) if local_abort is not None else should_abort
+                        nonlocal preload_task
                         try:
+                            if preload_task is not None:
+                                pending_preload = preload_task
+                                preload_task = None
+                                await pending_preload
                             await prepare_screenshot_sources(runtime, request, task_id, sources, cookie,
-                                                             should_abort, fallback_notes, title, times)
+                                                             abort_check, fallback_notes, title, times)
                         except Exception:
                             task["screenshot_warning"] = "视频下载失败，本次笔记没有配图。文字笔记仍会生成；可稍后重试，或导入本地视频后生成。"
                             runtime.persist_task_runtime(task_id)
@@ -517,17 +552,15 @@ async def _process_video_task(runtime, task_id: str, request) -> None:
                         note_api_fallback()
                         if not is_local and len(sources) == 1:
                             task["video_path"] = sources[0]["path"]
-                        captured = await extract_screenshot_frames(runtime.video_processor, task_id, times, should_abort, sources)
+                        captured = await extract_screenshot_frames(runtime.video_processor, task_id, times, abort_check, sources)
                         if hasattr(runtime.video_processor, 'take_gpu_notes'):
                             task['logs'].extend(runtime.video_processor.take_gpu_notes(task_id))
                         return captured
 
-                    times = (runtime.candidate_times(screenshot_points, info.get("duration"))
-                             if request.vision_screenshots and not request.timed_screenshots
-                             else [point.time for point in screenshot_points])
-                    screenshot_frames = await capture_frames(times)
-                    runtime.raise_if_cancel_requested(task)
                     if request.vision_screenshots and not request.timed_screenshots:
+                        times = runtime.candidate_times(screenshot_points, info.get("duration"))
+                        screenshot_frames = await capture_frames(times)
+                        runtime.raise_if_cancel_requested(task)
                         try:
                             original_frames = dict(screenshot_frames)
                             async def capture_retry(times):
@@ -564,15 +597,33 @@ async def _process_video_task(runtime, task_id: str, request) -> None:
                             code = getattr(exc, "status_code", None)
                             reason = f"HTTP {code}" if isinstance(code, int) else type(exc).__name__
                             raise RuntimeError(f"视觉核对失败（{reason}）") from exc
-                    screenshots = list(screenshot_frames.values())
-                    if len(screenshots) < len(screenshot_points):
-                        warning = "部分截图时间点未能读取画面，笔记将使用成功提取的图片。"
-                        task["logs"].append(warning)
-                        task["advisory"] = warning
-                task["logs"].append(f"{screenshot_stage}：{len(screenshot_points)} 个时间点，成功提取 {len(screenshots)} 张截图")
+                        screenshots = list(screenshot_frames.values())
+                        if len(screenshots) < len(screenshot_points):
+                            warning = "部分截图时间点未能读取画面，笔记将使用成功提取的图片。"
+                            task["logs"].append(warning)
+                            task["advisory"] = warning
+                        task["logs"].append(f"{screenshot_stage}：{len(screenshot_points)} 个时间点，成功提取 {len(screenshots)} 张截图")
+                    else:
+                        # Without visual review, note generation only needs timestamps/captions; overlap capture with LLM writing.
+                        times = [point.time for point in screenshot_points]
+                        deferred_capture_task = runtime.asyncio.create_task(
+                            capture_frames(times, local_abort=lambda: deferred_capture_abort)
+                        )
+                else:
+                    task["logs"].append(f"{screenshot_stage}：0 个时间点，成功提取 0 张截图")
             except runtime.asyncio.CancelledError:
+                if preload_task is not None:
+                    preload_abort = True
+                    if not preload_task.done():
+                        preload_task.cancel()
+                    await runtime.asyncio.gather(preload_task, return_exceptions=True)
                 raise
             except Exception as exc:
+                if preload_task is not None:
+                    preload_abort = True
+                    if not preload_task.done():
+                        preload_task.cancel()
+                    await runtime.asyncio.gather(preload_task, return_exceptions=True)
                 runtime.raise_if_cancel_requested(task)
                 message = screenshot_stage + "未完成，本次继续生成文字笔记：" + runtime.redact_secrets(str(exc), api_key)
                 task["logs"].append(message)
@@ -611,35 +662,68 @@ async def _process_video_task(runtime, task_id: str, request) -> None:
             runtime.set_progress(task, 6, "生成笔记", mapped, message)
 
         checkpoint_sources = runtime.continuation_sources(resume_task_id, runtime.task_directory, runtime.read_task_manifest, runtime.tasks) if request.generation_action == "continue" else []
-        summary = await summarizer.generate_summary(
-            title,
-            segments,
-            {
-                "owner": info.get("owner"),
-                "published_at": runtime.format_publish_time(info),
-                "duration_text": runtime.format_duration(info.get("duration", 0)),
-                "view_count": info.get("view_count") or 0,
-                "like_count": info.get("like_count") or 0,
-                "transcript_source": transcript_result["source"],
-                "description": (info.get("description") or "")[:600],
-            },
-            checkpoint_directory=runtime.task_directory(task_id) / "generation",
-            checkpoint_sources=checkpoint_sources,
-            style=request.summary_style,
-            note_language=request.note_language,
-            **({"ai_commentary": True} if request.ai_commentary else {}),
-            **({"ai_commentary_position": request.ai_commentary_position} if request.ai_commentary_position is not None else {}),
-            note_format=request.note_format,
-            reasoning_effort=request.reasoning_effort,
-            progress_callback=report_llm_progress,
-            should_abort=should_abort,
-            custom_prompt=request.custom_prompt,
-            text_detail=request.text_detail,
-            obsidian_tags=request.obsidian_tags,
-            obsidian_callouts=request.obsidian_callouts,
-            note_instructions="" if request.timed_screenshots else runtime.screenshot_instructions(screenshot_points, request.note_language),
-            **({"obsidian_mode": True} if request.obsidian is not None and request.summary_style != "obsidian" else {}),
-        )
+        try:
+            summary = await summarizer.generate_summary(
+                title,
+                segments,
+                {
+                    "owner": info.get("owner"),
+                    "published_at": runtime.format_publish_time(info),
+                    "duration_text": runtime.format_duration(info.get("duration", 0)),
+                    "view_count": info.get("view_count") or 0,
+                    "like_count": info.get("like_count") or 0,
+                    "transcript_source": transcript_result["source"],
+                    "description": (info.get("description") or "")[:600],
+                },
+                checkpoint_directory=runtime.task_directory(task_id) / "generation",
+                checkpoint_sources=checkpoint_sources,
+                style=request.summary_style,
+                note_language=request.note_language,
+                **({"ai_commentary": True} if request.ai_commentary else {}),
+                **({"ai_commentary_position": request.ai_commentary_position} if request.ai_commentary_position is not None else {}),
+                note_format=request.note_format,
+                reasoning_effort=request.reasoning_effort,
+                progress_callback=report_llm_progress,
+                should_abort=should_abort,
+                custom_prompt=request.custom_prompt,
+                text_detail=request.text_detail,
+                obsidian_tags=request.obsidian_tags,
+                obsidian_callouts=request.obsidian_callouts,
+                note_instructions="" if request.timed_screenshots else runtime.screenshot_instructions(screenshot_points, request.note_language),
+                **({"obsidian_mode": True} if request.obsidian is not None and request.summary_style != "obsidian" else {}),
+            )
+        except BaseException:
+            if deferred_capture_task is not None:
+                deferred_capture_abort = True
+                if not deferred_capture_task.done():
+                    deferred_capture_task.cancel()
+                await runtime.asyncio.gather(deferred_capture_task, return_exceptions=True)
+            raise
+        if deferred_capture_task is not None:
+            try:
+                screenshot_frames = await deferred_capture_task
+                runtime.raise_if_cancel_requested(task)
+                screenshots = list(screenshot_frames.values())
+                if len(screenshots) < len(screenshot_points):
+                    warning = "部分截图时间点未能读取画面，笔记将使用成功提取的图片。"
+                    task["logs"].append(warning)
+                    task["advisory"] = "\n".join(filter(None, [task.get("advisory"), warning]))
+                task["logs"].append(f"{screenshot_stage}：{len(screenshot_points)} 个时间点，成功提取 {len(screenshots)} 张截图")
+            except runtime.asyncio.CancelledError:
+                deferred_capture_abort = True
+                if not deferred_capture_task.done():
+                    deferred_capture_task.cancel()
+                await runtime.asyncio.gather(deferred_capture_task, return_exceptions=True)
+                raise
+            except Exception as exc:
+                runtime.raise_if_cancel_requested(task)
+                message = screenshot_stage + "未完成，本次继续生成文字笔记：" + runtime.redact_secrets(str(exc), api_key)
+                task["logs"].append(message)
+                task["advisory"] = "\n".join(filter(None, [task.get("advisory"), message]))
+                if not task.get("screenshot_warning"):
+                    task["screenshot_warning"] = "截图未完成，本次继续生成文字笔记。请查看运行记录中的失败原因。"
+                runtime.persist_task_runtime(task_id)
+                screenshot_frames, screenshots = {}, []
         runtime.raise_if_cancel_requested(task)
         for warning in getattr(summarizer, "warnings", []):
             # 告警会把网关异常原文嵌进来，落盘前必须过一遍脱敏

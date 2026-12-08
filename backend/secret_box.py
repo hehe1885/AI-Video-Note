@@ -20,6 +20,7 @@ import logging
 import os
 import secrets
 import sys
+import uuid
 from ctypes import wintypes
 from datetime import datetime, timezone
 from pathlib import Path
@@ -101,7 +102,7 @@ def unprotect(envelope: dict[str, Any], *, entropy_file: Path) -> str:
                 "undecryptable",
                 "该 Key 由 Windows 机器加密，当前系统无法解密，请重新填写",
             )
-        return _decode(_dpapi_unprotect(data, _read_entropy(entropy_file)))
+        return _decode(_dpapi_unprotect(data, _read_entropy(entropy_file, create=False)))
     raise SecretBoxError("unsupported_alg", f"未知的密钥加密方式：{algorithm}")
 
 
@@ -112,23 +113,25 @@ def _decode(data: bytes) -> str:
         raise SecretBoxError("undecryptable", "密钥无法解密（可能来自其他机器或 Windows 账户）") from exc
 
 
-def _read_entropy(path: Path) -> bytes:
+def _read_entropy(path: Path, *, create: bool = True) -> bytes:
     try:
         data = path.read_bytes()
-    except FileNotFoundError:
-        data = b""
+    except FileNotFoundError as exc:
+        if not create:
+            raise SecretBoxError("entropy_unavailable", "本机加密盐值文件缺失，无法解密已保存的密钥") from exc
+        data = None
     except OSError as exc:
         raise SecretBoxError("entropy_unavailable", f"无法读取本机加密盐值：{exc}") from exc
-    if data:
+    if data is not None:
         if len(data) < ENTROPY_MIN_BYTES:
-            # 盐值被截断时绝不静默重新生成：那会让已保存的密钥全部作废，
+            # 盐值被截断（含 0 字节）时绝不静默重新生成：那会让已保存的密钥全部作废，
             # 而用户看到的只是"Key 突然解不开"。
             raise SecretBoxError("entropy_invalid", "本机加密盐值文件已损坏，请删除后重新保存 Key")
         return data
     data = secrets.token_bytes(ENTROPY_BYTES)
+    temporary = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = path.with_name(path.name + ".tmp")
         temporary.write_bytes(data)
         try:
             temporary.chmod(0o600)
@@ -137,6 +140,8 @@ def _read_entropy(path: Path) -> bytes:
         temporary.replace(path)
     except OSError as exc:
         raise SecretBoxError("entropy_unavailable", f"无法创建本机加密盐值：{exc}") from exc
+    finally:
+        temporary.unlink(missing_ok=True)
     return data
 
 
@@ -164,7 +169,7 @@ def _dpapi() -> Any:
     crypt32 = ctypes.windll.crypt32  # type: ignore[attr-defined]
     # 不显式声明 argtypes/restype 时，ctypes 会按 int 推断，x64 上 DWORD 长度会被
     # 静默截断——这是 DPAPI-via-ctypes 最经典的坑。
-    pointer_signature = [
+    protect_signature = [
         ctypes.POINTER(_DataBlob),
         ctypes.c_wchar_p,
         ctypes.POINTER(_DataBlob),
@@ -173,18 +178,29 @@ def _dpapi() -> Any:
         wintypes.DWORD,
         ctypes.POINTER(_DataBlob),
     ]
-    crypt32.CryptProtectData.argtypes = pointer_signature
+    # CryptUnprotectData 的第 2 参数是输出指针 LPWSTR *ppszDataDescr，传入 NULL 表示不取描述，
+    # 绝不能复用 CryptProtectData 的输入字符串签名，否则会覆写缓冲并泄漏 LocalAlloc 内存。
+    unprotect_signature = [
+        ctypes.POINTER(_DataBlob),
+        ctypes.c_void_p,
+        ctypes.POINTER(_DataBlob),
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.POINTER(_DataBlob),
+    ]
+    crypt32.CryptProtectData.argtypes = protect_signature
     crypt32.CryptProtectData.restype = wintypes.BOOL
-    crypt32.CryptUnprotectData.argtypes = pointer_signature
+    crypt32.CryptUnprotectData.argtypes = unprotect_signature
     crypt32.CryptUnprotectData.restype = wintypes.BOOL
     return crypt32
 
 
-def _dpapi_call(function: Any, data: bytes, entropy: bytes) -> bytes:
+def _dpapi_call(function: Any, data: bytes, entropy: bytes, *, description: str | None) -> bytes:
     blob, _input_guard = _make_blob(data)
     secret, _entropy_guard = _make_blob(entropy)
     output = _DataBlob()
-    ok = function(ctypes.byref(blob), "AI Video Note", ctypes.byref(secret), None, None, _CRYPTPROTECT_FLAGS, ctypes.byref(output))
+    ok = function(ctypes.byref(blob), description, ctypes.byref(secret), None, None, _CRYPTPROTECT_FLAGS, ctypes.byref(output))
     if not ok:
         raise SecretBoxError("dpapi_failed", f"Windows 加密调用失败（错误码 {ctypes.GetLastError()}）")
     try:
@@ -198,11 +214,11 @@ def _dpapi_call(function: Any, data: bytes, entropy: bytes) -> bytes:
 
 
 def _dpapi_protect(data: bytes, entropy: bytes) -> bytes:
-    return _dpapi_call(_dpapi().CryptProtectData, data, entropy)
+    return _dpapi_call(_dpapi().CryptProtectData, data, entropy, description="AI Video Note")
 
 
 def _dpapi_unprotect(data: bytes, entropy: bytes) -> bytes:
-    return _dpapi_call(_dpapi().CryptUnprotectData, data, entropy)
+    return _dpapi_call(_dpapi().CryptUnprotectData, data, entropy, description=None)
 
 
 def _detect_backend() -> str:

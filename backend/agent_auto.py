@@ -240,28 +240,30 @@ async def _run_cli(task_id, prompt, schema=None, images=()):
         runtime['state'] = 'completed' if process.returncode == 0 else 'failed'
         queue.app().persist_task_runtime(task_id)
         if settings.get('agent_provider') == 'claude' and not process.returncode:
-            events = [json.loads(line) for line in stdout.decode('utf-8').splitlines() if line.strip()]
+            events = [item for item in (json.loads(line) for line in stdout.decode('utf-8', errors='replace').splitlines() if line.strip()) if isinstance(item, dict)]
             apply_report(structured_model_report(events, 'claude'))
             response = next((event for event in reversed(events) if event.get('type') == 'result'), {})
             if response.get('is_error'):
                 raise RuntimeError('Claude Code（命令行版） 未返回结果，请检查登录和账号额度')
-            output.write_text(response.get('result', ''), encoding='utf-8')
+            output.write_text(str(response.get('result') or ''), encoding='utf-8')
         elif settings.get('agent_provider') == 'antigravity' and not process.returncode:
-            events = [json.loads(line) for line in stdout.decode('utf-8').splitlines() if line.strip()]
+            events = [item for item in (json.loads(line) for line in stdout.decode('utf-8', errors='replace').splitlines() if line.strip()) if isinstance(item, dict)]
             apply_report(structured_model_report(events, 'antigravity'))
-            response = next((event.get('result', {}) for event in reversed(events) if event.get('event') == 'result'), {})
+            raw_response = next((event.get('result') for event in reversed(events) if event.get('event') == 'result'), None)
+            response = raw_response if isinstance(raw_response, dict) else {}
             if response.get('status') != 'SUCCESS':
                 raise RuntimeError('Antigravity CLI 未成功返回结果，请检查登录、额度和客户端版本')
-            output.write_text(response.get('response', ''), encoding='utf-8')
+            output.write_text(str(response.get('response') or ''), encoding='utf-8')
         elif provider == 'qwen' and not process.returncode:
-            events = json.loads(stdout.decode('utf-8'))
+            events = json.loads(stdout.decode('utf-8', errors='replace'))
             if not isinstance(events, list): raise RuntimeError('Qwen Code 未返回有效的 JSON 消息列表')
-            apply_report(structured_model_report(events, 'qwen'))
-            response = next((event for event in reversed(events) if event.get('type') == 'result'), {})
+            dict_events = [item for item in events if isinstance(item, dict)]
+            apply_report(structured_model_report(dict_events, 'qwen'))
+            response = next((event for event in reversed(dict_events) if event.get('type') == 'result'), {})
             if response.get('is_error'): raise RuntimeError('Qwen Code 未成功返回结果')
-            output.write_text(response.get('result', ''), encoding='utf-8')
+            output.write_text(str(response.get('result') or ''), encoding='utf-8')
         elif provider == 'custom' and not process.returncode and not output.exists():
-            output.write_text(stdout.decode('utf-8'), encoding='utf-8')
+            output.write_text(stdout.decode('utf-8', errors='replace'), encoding='utf-8')
         if provider == 'custom' and not process.returncode:
             metadata = read_model_settings(directory / 'model-metadata.json')
             apply_report(structured_model_report([{'type':'system','subtype':'init','model':metadata.get('model')}], 'qwen'))
@@ -285,11 +287,23 @@ async def _run_cli(task_id, prompt, schema=None, images=()):
             runtime['state'] = 'cancelled' if task.get('_cancel_requested') else 'failed'
             queue.app().persist_task_runtime(task_id)
         if process.poll() is None:
-            process.terminate()
+            try:
+                process.terminate()
+            except OSError:
+                pass
         try:
             await asyncio.wait_for(asyncio.shield(communication), timeout=5)
         except asyncio.TimeoutError:
-            process.kill()
+            try:
+                process.kill()
+            except OSError:
+                pass
+            try:
+                await asyncio.wait_for(asyncio.shield(communication), timeout=2)
+            except (asyncio.TimeoutError, Exception):
+                communication.add_done_callback(lambda fut: fut.exception() if not fut.cancelled() else None)
+        except Exception:
+            pass
 
 
 async def review_agent_screenshots(task_id, token, data, segments):
@@ -298,6 +312,8 @@ async def review_agent_screenshots(task_id, token, data, segments):
     from .vision_screenshots import verify_screenshots
     groups = data.get("candidate_groups", [])
     if not groups:
+        if not (data.get("video_path") or data.get("screenshot_sources")):
+            return data
         await queue.capture_job(task_id, queue.Capture(claim_token=token, times=[shot.get("source_time", shot["time"]) for shot in data["screenshots"]]))
         data = queue.read_job(task_id)
         groups = data.get("candidate_groups", [])
@@ -398,7 +414,10 @@ async def work(task_id):
             async def heartbeat():
                 while True:
                     await asyncio.sleep(60)
-                    await queue.renew_job(task_id, queue.Renew(claim_token=token))
+                    try:
+                        await queue.renew_job(task_id, queue.Renew(claim_token=token))
+                    except HTTPException:
+                        return
             renew = asyncio.create_task(heartbeat())
             task['advisory'] = '正在使用本机 ' + name + ' 自动生成笔记，无需复制任务包'
             task['logs'].append('已启动本机 ' + name + ' 自动处理（使用该客户端账号）')
@@ -410,12 +429,20 @@ async def work(task_id):
                 segments.extend(packet['segments'])
             settings = packet['settings']
             english = settings.get('note_language') == 'en'
-            reviewed = await review_agent_transcript(task_id, segments, packet['title'], settings)
-            if settings.get('output') == 'transcript':
-                event = task.get('_transcript_checked_event')
-                if event: event.set()
-                return
-            segments = [segment.to_dict() for segment in reviewed]
+            from .transcript_review import review_enabled_for
+            if review_enabled_for(settings.get('transcript_review_mode', 'both'), settings.get('output', 'note')):
+                reviewed = await review_agent_transcript(task_id, segments, packet['title'], settings)
+                if settings.get('output') == 'transcript':
+                    event = task.get('_transcript_checked_event')
+                    if event: event.set()
+                    return
+                segments = [segment.to_dict() for segment in reviewed]
+            else:
+                task['logs'].append('已按设置跳过 AI 字幕核对')
+                if settings.get('output') == 'transcript':
+                    event = task.get('_transcript_checked_event')
+                    if event: event.set()
+                    return
             material = json.dumps({'title':packet['title'], 'duration':queue.read_job(task_id).get('info',{}).get('duration'), 'segments':segments}, ensure_ascii=False)
             density = settings.get('screenshot_density') or ('medium' if settings.get('include_screenshots') else 'none')
             if packet['can_capture'] and density != 'none' and not settings.get('timed_screenshots') and not packet.get('screenshots'):
@@ -455,6 +482,7 @@ async def work(task_id):
     finally:
         if renew:
             renew.cancel()
+            await asyncio.gather(renew, return_exceptions=True)
         if token and task.get('status') == 'awaiting_agent':
             try:
                 await queue.renew_job(task_id, queue.Renew(claim_token=token, release=True))

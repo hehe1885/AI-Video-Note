@@ -25,6 +25,8 @@ DisableProgramGroupPage=yes
 DisableDirPage=no
 UsePreviousAppDir=yes
 UsePreviousLanguage=yes
+ShowLanguageDialog=yes
+LanguageDetectionMethod=none
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
@@ -45,8 +47,8 @@ AllowNetworkDrive=no
 AllowUNCPath=no
 
 [Languages]
-Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "chinesesimplified"; MessagesFile: "{#ChineseMessages}"
+Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [CustomMessages]
 english.DesktopShortcut=Create a desktop shortcut

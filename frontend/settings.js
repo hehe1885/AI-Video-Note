@@ -11,11 +11,23 @@ function preferenceStorageNotice(message = '', retry = false) {
 }
 
 async function readPreferencesResponse(response) {
-    const data = await response.json();
+    let data = null;
+    try {
+        data = await response.json();
+    } catch (_) {
+        data = null;
+    }
     if (!response.ok) {
-        const error = new Error(data.detail?.message || '设置暂时无法读写，已有文件保持不变');
+        const detail = data?.detail;
+        const message = (detail && typeof detail === 'object' && !Array.isArray(detail) && detail.message)
+            || (typeof formatErrorDetail === 'function' ? formatErrorDetail(detail) : (typeof detail === 'string' ? detail : ''))
+            || '设置暂时无法读写，已有文件保持不变';
+        const error = new Error(message);
         error.permanent = response.status === 409 || response.status === 422 || response.status === 413;
         throw error;
+    }
+    if (!data || typeof data !== 'object') {
+        throw new Error('设置响应无效，未覆盖已有配置');
     }
     if (data.schema > PREFS_SCHEMA) {
         const error = new Error('设置来自更新版本，已停止写入以保护原文件');
@@ -44,17 +56,21 @@ async function loadWorkspacePreferences() {
     }
 }
 
-function mergePreferenceRecords(base, update) {
+const REPLACED_PREF_MAP_PATHS = new Set(['by_provider', 'confirmations.whisper_download', 'global.agent_models']);
+
+function mergePreferenceRecords(base, update, prefix = '') {
     const result = {...base};
     for (const [key, value] of Object.entries(update)) {
         if (['__proto__', 'prototype', 'constructor'].includes(key)) continue;
+        const path = prefix ? `${prefix}.${key}` : key;
         result[key] = value && typeof value === 'object' && !Array.isArray(value)
-            ? mergePreferenceRecords(base?.[key] || {}, value) : value;
+            ? (REPLACED_PREF_MAP_PATHS.has(path) ? {...value} : mergePreferenceRecords(base?.[key] || {}, value, path))
+            : value;
     }
     return result;
 }
 
-async function saveWorkspacePreferences() {
+async function saveWorkspacePreferences(options = {}) {
     if (workspacePreferences.saving || workspacePreferences.mode !== 'ready') return;
     workspacePreferences.saving = true;
     try {
@@ -62,12 +78,16 @@ async function saveWorkspacePreferences() {
             const pending = workspacePreferences.pending;
             workspacePreferences.pending = null;
             try {
-                const response = await fetchWithTimeout(`${API_BASE}/preferences`, {
-                    method: 'PUT', headers: {'Content-Type': 'application/json'}, keepalive: true,
-                    body: JSON.stringify({client_schema: PREFS_SCHEMA,
-                        preferences: pending, expected_revision: workspacePreferences.revision,
-                        import_source: workspacePreferences.revision === null ? workspacePreferences.source : null})
-                }, 10000);
+                const body = JSON.stringify({client_schema: PREFS_SCHEMA,
+                    preferences: pending, expected_revision: workspacePreferences.revision,
+                    import_source: workspacePreferences.revision === null ? workspacePreferences.source : null});
+                const fetchOptions = {
+                    method: 'PUT', headers: {'Content-Type': 'application/json'}, body
+                };
+                if (options.keepalive && new Blob([body]).size <= 60000) {
+                    fetchOptions.keepalive = true;
+                }
+                const response = await fetchWithTimeout(`${API_BASE}/preferences`, fetchOptions, 10000);
                 const data = await readPreferencesResponse(response);
                 workspacePreferences.revision = data.revision;
                 workspacePreferences.source = data.preferences;
@@ -106,6 +126,7 @@ const GLOBAL_PREF_KEYS = [
     'summary_style', 'ai_commentary', 'ai_commentary_position', 'note_language', 'timeline_mode', 'source_link_position', 'text_detail',
     'reasoning_effort',
     'processing_mode',
+    'transcript_review_mode',
     'output_mode'
 ];
 
@@ -150,6 +171,7 @@ function defaultPrefs() {
             timeline_mode: 'all', source_link_position: 'end', text_detail: 'detailed',
             reasoning_effort: 'auto',
             processing_mode: 'restart',
+            transcript_review_mode: 'both',
             output_mode: 'note'
         },
         ui: { font_size: 'standard', theme: 'system', mcp_hint_seen: false, mcp_transport: 'http' },
@@ -219,13 +241,17 @@ function schedulePersist(job) {
     }, PREFS_DEBOUNCE_MS);
 }
 
-function flushPendingPrefs() {
-    if (!persistTimer) return;
+function flushPendingPrefs(options = {}) {
+    if (!persistTimer) {
+        if (options.keepalive && workspacePreferences.pending) void saveWorkspacePreferences(options);
+        return;
+    }
     window.clearTimeout(persistTimer);
     persistTimer = null;
     const pending = persistJob;
     persistJob = null;
     if (pending) pending();
+    if (options.keepalive && workspacePreferences.pending) void saveWorkspacePreferences(options);
 }
 
 function isPresetModel(provider, modelId) {
@@ -340,6 +366,7 @@ function mergePrefs(stored) {
         });
         next.global.gpu_backend = 'auto';
         if (!['brief', 'standard', 'detailed'].includes(next.global.text_detail)) next.global.text_detail = 'detailed';
+        if (!['none', 'note', 'transcript', 'both'].includes(next.global.transcript_review_mode)) next.global.transcript_review_mode = 'both';
     }
     if (stored.confirmations && typeof stored.confirmations === 'object') {
         const confirmed = stored.confirmations.whisper_download;
@@ -521,6 +548,10 @@ function applyPreferencesToForm() {
         : (['auto', 'off', 'high'].includes(prefs.global.reasoning_effort)
             ? prefs.global.reasoning_effort : 'auto');
     if (byId('processingMode')) byId('processingMode').value = prefs.global.processing_mode === 'reuse' ? 'reuse' : 'restart';
+    if (byId('transcriptReviewMode')) {
+        byId('transcriptReviewMode').value = ['none', 'note', 'transcript', 'both'].includes(prefs.global.transcript_review_mode)
+            ? prefs.global.transcript_review_mode : 'both';
+    }
     const processingModeInput = document.querySelector(
         `input[name="processingMode"][value="${prefs.global.processing_mode}"]`
     );
@@ -635,19 +666,18 @@ function resetNoteSaveDirectory() {
 async function exportAgentSkill() {
     const button = byId('exportSkillBtn');
     if (!button || button.disabled) return;
-    const tr = text => window.AIVideoNoteI18n?.translate(text) || text;
     const status = byId('skillExportStatus');
     button.disabled = true;
-    status.textContent = tr('请在系统窗口中选择 Skill 保存文件夹…');
+    status.textContent = '请在系统窗口中选择 Skill 保存文件夹…';
     try {
         const response = await fetch(`${API_BASE}/skill/export`, {
             method: 'POST', headers: {'Content-Type': 'application/json'},
             body: JSON.stringify({language: window.AIVideoNoteI18n?.language === 'en' ? 'en' : 'zh-CN'})
         });
         const result = await readResponse(response, 'Skill 导出失败');
-        status.textContent = result.cancelled ? tr('已取消导出') : `${tr('Skill 已保存：')}${result.path}`;
+        status.textContent = result.cancelled ? '已取消导出' : `Skill 已保存：${result.path}`;
     } catch (error) {
-        status.textContent = error.message || tr('Skill 导出失败');
+        status.textContent = error.message || 'Skill 导出失败';
     } finally {
         button.disabled = false;
     }
@@ -701,7 +731,12 @@ function persistGlobals() {
     values.obsidian_attachment_folder = byId('obsidianAttachmentFolder').value.trim();
     values.whisper_model = byId('whisperModel').value || values.whisper_model;
     values.video_resolution = byId('videoResolution').value;
-    values.video_encoding = byId('videoEncoding')?.value || 'compatibility';
+    const videoEncodingEl = byId('videoEncoding');
+    if (videoEncodingEl && !videoEncodingEl.disabled) {
+        values.video_encoding = videoEncodingEl.value || 'compatibility';
+    } else if (!values.video_encoding) {
+        values.video_encoding = 'compatibility';
+    }
     values.video_download_directory = byId('videoDownloadDirectory').value.trim();
     values.note_save_directory = byId('noteSaveDirectory').value.trim();
     values.screenshot_density = selectedScreenshotDensity();
@@ -721,6 +756,7 @@ function persistGlobals() {
     values.ai_commentary = values.ai_commentary_position !== 'none';
     values.reasoning_effort = byId('reasoningEffort').value;
     values.processing_mode = selectedProcessingMode();
+    values.transcript_review_mode = selectedTranscriptReviewMode();
     values.output_mode = document.querySelector('input[name="outputMode"]:checked')?.value
         || values.output_mode;
     persistPrefs();
@@ -757,6 +793,7 @@ function bindPreferenceAutoSave() {
     bindListener('useGpu', 'change', () => { updateGpuSettings(); persistGlobals(); refreshWhisperModelHints(); });
     bindListener('whisperModel', 'change', refreshGpuDetected);
     bindListener('processingMode', 'change', persistGlobals);
+    bindListener('transcriptReviewMode', 'change', () => { applyOutputMode(); persistGlobals(); });
     bindListener('videoDownloadDirectory', 'change', persistGlobals);
     bindListener('chooseNoteDirectoryBtn', 'click', chooseNoteSaveDirectory);
     bindListener('exportSkillBtn', 'click', exportAgentSkill);
@@ -1141,8 +1178,20 @@ function getSelectedModelConfig() {
 let settingsRecoveryBusy = false;
 
 async function settingsBackupResponse(response) {
-    const data = await response.json();
-    if (!response.ok) throw new Error(data.detail?.message || data.detail || '备份暂时无法读写，未修改设置');
+    let data = null;
+    try {
+        data = await response.json();
+    } catch (_) {
+        data = null;
+    }
+    if (!response.ok) {
+        const detail = data?.detail;
+        const message = (detail && typeof detail === 'object' && !Array.isArray(detail) && detail.message)
+            || (typeof formatErrorDetail === 'function' ? formatErrorDetail(detail) : (typeof detail === 'string' ? detail : ''))
+            || '备份暂时无法读写，未修改设置';
+        throw new Error(message);
+    }
+    if (!data || typeof data !== 'object') throw new Error('备份暂时无法读写，未修改设置');
     return data;
 }
 

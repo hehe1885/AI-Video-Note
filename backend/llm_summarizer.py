@@ -504,12 +504,13 @@ class LLMSummarizer:
         return f"连接失败（{elapsed_ms}）：{type(exc).__name__}: {exc}"
 
     async def review_transcript(self, runtime, task_id, segments, title, resume_directory=None, should_abort=None):
-        from .transcript_review import check_and_confirm
+        from .transcript_review import REVIEW_CHUNK_CONCURRENCY, check_and_confirm
         async def complete(prompt):
             return await self._complete(prompt, max_tokens=6000, effort="off", prompt_phase="transcript_review",
                                         stage="AI字幕校对", should_abort=should_abort)
         return await check_and_confirm(runtime, task_id, segments, title, complete,
-                                       getattr(self, "_note_language", "zh-CN"), resume_directory)
+                                       getattr(self, "_note_language", "zh-CN"), resume_directory,
+                                       concurrency=REVIEW_CHUNK_CONCURRENCY)
 
     async def generate_summary(
         self,
@@ -678,43 +679,80 @@ class LLMSummarizer:
         if len(chunks) == 1:
             source = segments_to_prompt(chunks[0])
         else:
-            condensed_chunks: list[str] = []
-            for index, chunk in enumerate(chunks, start=1):
+            condensed_chunks: list[str] = [""] * len(chunks)
+            chunk_warnings: list[str | None] = [None] * len(chunks)
+            semaphore = asyncio.Semaphore(SECTION_WRITE_CONCURRENCY)
+            done = 0
+            peak = [5]
+
+            async def report_chunk(value: int, message: str) -> None:
+                peak[0] = max(peak[0], value)
+                await self._report_progress(progress_callback, peak[0], message)
+
+            await report_chunk(5, f"正在并发整理 {len(chunks)} 个转录片段")
+
+            async def compress_one(index: int, chunk: Sequence[TranscriptSegment]) -> None:
+                nonlocal done
                 if should_abort is not None and should_abort():
                     raise asyncio.CancelledError("任务已取消")
-                chunk_progress = 5 + int(52 * (index - 1) / len(chunks))
                 chunk_stage = f"正在整理第 {index}/{len(chunks)} 个转录片段"
-                await self._report_progress(
-                    progress_callback,
-                    chunk_progress,
-                    chunk_stage,
-                )
-                try:
-                    condensed_chunks.append(
-                        await self._checkpoint_complete(
-                            self._chunk_prompt(title, index, len(chunks), chunk, note_language=getattr(self, "_note_language", "zh-CN")),
-                            prompt_phase="material",
-                            max_tokens=self._note_budget_max_tokens(
-                                sum(len(segment.text) for segment in chunk)
-                            ),
-                            effort=notes_effort,
-                            progress_callback=progress_callback,
-                            progress=chunk_progress,
-                            stage=chunk_stage,
-                            should_abort=should_abort,
+                chunk_progress = 5 + int(52 * (index - 1) / len(chunks))
+                async with semaphore:
+                    last_exc: Exception | None = None
+                    for attempt in range(2):
+                        if should_abort is not None and should_abort():
+                            raise asyncio.CancelledError("任务已取消")
+                        if attempt:
+                            await report_chunk(
+                                chunk_progress,
+                                f"{chunk_stage} 遇到限流，等待 {SECTION_RATE_LIMIT_BACKOFF_SECONDS:.0f} 秒后重试",
+                            )
+                            await asyncio.sleep(SECTION_RATE_LIMIT_BACKOFF_SECONDS)
+                        try:
+                            condensed_chunks[index - 1] = await self._checkpoint_complete(
+                                self._chunk_prompt(title, index, len(chunks), chunk, note_language=getattr(self, "_note_language", "zh-CN")),
+                                prompt_phase="material",
+                                max_tokens=self._note_budget_max_tokens(
+                                    sum(len(segment.text) for segment in chunk)
+                                ),
+                                effort=notes_effort,
+                                progress_callback=report_chunk,
+                                progress=chunk_progress,
+                                stage=chunk_stage,
+                                should_abort=should_abort,
+                            )
+                            last_exc = None
+                            break
+                        except IncompleteCompletionError:
+                            raise
+                        except Exception as exc:
+                            last_exc = exc
+                            if not _looks_rate_limited(exc):
+                                break
+                    if last_exc is not None:
+                        # 一次压缩失败不该判死整条任务：这一块的原文直接当作片段材料往下走，
+                        # 内容一条不丢，只是成稿读到的是转录而不是压缩稿。
+                        # CancelledError 不是 Exception 子类，用户取消照样原样往外抛。
+                        chunk_warnings[index - 1] = (
+                            f"第 {index}/{len(chunks)} 个转录片段未能整理"
+                            f"（{type(last_exc).__name__}: {last_exc}），已把该片段原文交给后续成稿"
                         )
-                    )
-                except IncompleteCompletionError:
-                    raise
-                except Exception as exc:
-                    # 一次压缩失败不该判死整条任务：这一块的原文直接当作片段材料往下走，
-                    # 内容一条不丢，只是成稿读到的是转录而不是压缩稿。
-                    # CancelledError 不是 Exception 子类，用户取消照样原样往外抛。
-                    self.warnings.append(
-                        f"第 {index}/{len(chunks)} 个转录片段未能整理"
-                        f"（{type(exc).__name__}: {exc}），已把该片段原文交给后续成稿"
-                    )
-                    condensed_chunks.append(segments_to_prompt(chunk))
+                        condensed_chunks[index - 1] = segments_to_prompt(chunk)
+                done += 1
+                await report_chunk(5 + int(55 * done / len(chunks)), f"已整理 {done}/{len(chunks)} 个转录片段")
+
+            jobs = [asyncio.create_task(compress_one(index, chunk)) for index, chunk in enumerate(chunks, start=1)]
+            try:
+                await asyncio.gather(*jobs)
+            finally:
+                for job in jobs:
+                    if not job.done():
+                        job.cancel()
+                await asyncio.gather(*jobs, return_exceptions=True)
+
+            for warning in chunk_warnings:
+                if warning:
+                    self.warnings.append(warning)
             await self._report_progress(
                 progress_callback, 60, f"已整理 {len(chunks)} 个转录片段"
             )
@@ -1263,44 +1301,77 @@ class LLMSummarizer:
             if len(groups) >= len(notes):
                 break
             level += 1
-            merged: list[str] = []
-            for index, group in enumerate(groups, start=1):
+            merged: list[str] = [""] * len(groups)
+            semaphore = asyncio.Semaphore(SECTION_WRITE_CONCURRENCY)
+            done = 0
+            peak = [min(75, 61 + level * 4)]
+
+            async def report_merge(value: int, message: str) -> None:
+                peak[0] = max(peak[0], value)
+                await self._report_progress(progress_callback, peak[0], message)
+
+            async def merge_one(index: int, group: list[str]) -> None:
+                nonlocal done
                 if should_abort is not None and should_abort():
                     raise asyncio.CancelledError("任务已取消")
                 merge_progress = min(75, 61 + level * 4 + int(4 * index / len(groups)))
                 merge_stage = f"正在归并第 {level} 层内容 {index}/{len(groups)} 组"
-                await self._report_progress(
-                    progress_callback,
-                    merge_progress,
-                    merge_stage,
+                async with semaphore:
+                    for attempt in range(2):
+                        if should_abort is not None and should_abort():
+                            raise asyncio.CancelledError("任务已取消")
+                        if attempt:
+                            await report_merge(
+                                merge_progress,
+                                f"{merge_stage} 遇到限流，等待 {SECTION_RATE_LIMIT_BACKOFF_SECONDS:.0f} 秒后重试",
+                            )
+                            await asyncio.sleep(SECTION_RATE_LIMIT_BACKOFF_SECONDS)
+                        try:
+                            merged[index - 1] = await self._checkpoint_complete(
+                                self._merge_prompt(title, level, index, len(groups), group, note_language=getattr(self, "_note_language", "zh-CN")),
+                                prompt_phase="material",
+                                max_tokens=self._note_budget_max_tokens(
+                                    sum(len(note) for note in group)
+                                ),
+                                effort=self._stage_effort(reasoning_effort, style, "notes"),
+                                progress_callback=report_merge,
+                                progress=merge_progress,
+                                stage=merge_stage,
+                                should_abort=should_abort,
+                            )
+                            break
+                        except IncompleteCompletionError:
+                            raise
+                        except Exception as exc:
+                            if attempt == 0 and _looks_rate_limited(exc):
+                                continue
+                            raise
+                done += 1
+                await report_merge(
+                    min(75, 61 + level * 4 + int(4 * done / len(groups))),
+                    f"已归并第 {level} 层内容 {done}/{len(groups)} 组",
                 )
-                try:
-                    merged.append(
-                        await self._checkpoint_complete(
-                            self._merge_prompt(title, level, index, len(groups), group, note_language=getattr(self, "_note_language", "zh-CN")),
-                            prompt_phase="material",
-                            max_tokens=self._note_budget_max_tokens(
-                                sum(len(note) for note in group)
-                            ),
-                            effort=self._stage_effort(reasoning_effort, style, "notes"),
-                            progress_callback=progress_callback,
-                            progress=merge_progress,
-                            stage=merge_stage,
-                            should_abort=should_abort,
-                        )
-                    )
-                except IncompleteCompletionError:
-                    raise
-                except Exception as exc:
-                    # 归并失败就停在当前层，把这一层的材料原样交给成稿：成稿读到的材料
-                    # 比 ``MERGE_INPUT_CHARACTERS`` 预算大，但内容一条不丢，也不会让
-                    # 已经写了大半的任务死在归并上。不保留半截 ``merged``——同一批 notes
-                    # 必须来自同一层，混层会让材料密度前后不一致。
-                    self.warnings.append(
-                        f"第 {level} 层内容归并失败（{type(exc).__name__}: {exc}），"
-                        "已停止归并，未归并的片段笔记直接交给成稿"
-                    )
-                    return notes
+
+            jobs = [asyncio.create_task(merge_one(index, group)) for index, group in enumerate(groups, start=1)]
+            try:
+                await asyncio.gather(*jobs)
+            except IncompleteCompletionError:
+                raise
+            except Exception as exc:
+                # 归并失败就停在当前层，把这一层的材料原样交给成稿：成稿读到的材料
+                # 比 ``MERGE_INPUT_CHARACTERS`` 预算大，但内容一条不丢，也不会让
+                # 已经写了大半的任务死在归并上。不保留半截 ``merged``——同一批 notes
+                # 必须来自同一层，混层会让材料密度前后不一致。
+                self.warnings.append(
+                    f"第 {level} 层内容归并失败（{type(exc).__name__}: {exc}），"
+                    "已停止归并，未归并的片段笔记直接交给成稿"
+                )
+                return notes
+            finally:
+                for job in jobs:
+                    if not job.done():
+                        job.cancel()
+                await asyncio.gather(*jobs, return_exceptions=True)
             notes = merged
         return notes
 
@@ -1836,9 +1907,12 @@ class LLMSummarizer:
         finally:
             close = getattr(stream, "close", None)
             if close is not None:
-                closed = close()
-                if inspect.isawaitable(closed):
-                    await closed
+                try:
+                    closed = close()
+                    if inspect.isawaitable(closed):
+                        await closed
+                except Exception:
+                    pass
 
         content = "".join(parts)
         # 把"我们下发了什么"与"通道实际给了什么"并排记下来：静默忽略关思考请求、或把

@@ -155,7 +155,10 @@ def save_note_export(title,content,task_dir,destination,note_format,created_file
     except BaseException:
         for path in owned:path.unlink(missing_ok=True)
         if owned_assets is not None:
-            owned_assets.rmdir()
+            try:
+                owned_assets.rmdir()
+            except OSError:
+                pass
         raise
     if created_files is not None:created_files.extend(owned)
     return candidate

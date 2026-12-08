@@ -216,7 +216,7 @@ function renderMarkdown(markdown) {
 
 async function downloadSummary() {
     if (isDownloading || !currentMarkdown) return;
-    const format = byId('formatSelect').value;
+    const format = isTranscriptTask ? 'markdown' : byId('formatSelect').value;
     if (format === 'png') {
         await exportSummaryImage();
         return;
@@ -546,6 +546,7 @@ function stripMarkdown(markdown) {
     const plain = extracted.markdown.replace(/!\[[^\]]*\]\([^)]+\)/g, '').replace(/[#*`>|]/g, '').replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').replace(/\n{3,}/g, '\n\n');
     return plain.replace(MATH_PLACEHOLDER_RE, (match, index) => {
         const segment = extracted.segments[Number(index)];
+        if (!segment) return match;
         return segment.displayMode ? `$$${segment.source}$$` : `$${segment.source}$`;
     });
 }

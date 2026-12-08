@@ -179,7 +179,8 @@ class BiliLoginManager:
     def _kill_profile_browsers(profile_dir: Path) -> None:
         """杀掉占用指定 profile 的浏览器进程（同 profile 单例，残留进程会阻塞启动）。"""
         if os.name == "nt":
-            path_filter = f"$_.CommandLine -like '*{profile_dir}*'"
+            marker = str(profile_dir).replace("'", "''")
+            path_filter = f"$_.CommandLine -like '*{marker}*'"
             script = (
                 "Get-CimInstance Win32_Process | "
                 "Where-Object { ($_.Name -eq 'msedge.exe' -or $_.Name -eq 'chrome.exe') -and "
@@ -192,6 +193,7 @@ class BiliLoginManager:
                     ["powershell", "-NoProfile", "-Command", script],
                     capture_output=True,
                     timeout=15,
+                    creationflags=subprocess.CREATE_NO_WINDOW,
                 )
             except Exception:
                 pass
@@ -247,7 +249,7 @@ class BiliLoginManager:
             return self._describe()
         if time.time() - session.started_at > SESSION_TTL_SECONDS:
             message = f"登录超时（{SESSION_TTL_SECONDS} 秒）"
-            self._terminate_browser()
+            await asyncio.to_thread(self._terminate_browser)
             return {"ok": False, "state": "timeout", "cookies": None, "message": message}
 
         try:
@@ -266,15 +268,17 @@ class BiliLoginManager:
             asyncio.create_task(self.cancel())
         return self._describe()
 
+    @staticmethod
+    def _cdp_version(port: int) -> dict[str, Any]:
+        with _CDP_OPENER.open(f"http://127.0.0.1:{port}/json/version", timeout=2) as response:
+            return json.loads(response.read().decode("utf-8"))
+
     async def _fetch_cookies(self) -> dict[str, str]:
         session = self.session
         if not session:
             return {}
         try:
-            with _CDP_OPENER.open(
-                f"http://127.0.0.1:{session.cdp_port}/json/version", timeout=2
-            ) as response:
-                version = json.loads(response.read().decode("utf-8"))
+            version = await asyncio.to_thread(self._cdp_version, session.cdp_port)
         except Exception:
             return {}
         cookies: list[dict[str, Any]] = []
@@ -321,10 +325,7 @@ class BiliLoginManager:
         process = session.process
         if process and process.poll() is None:
             try:
-                with _CDP_OPENER.open(
-                    f"http://127.0.0.1:{session.cdp_port}/json/version", timeout=2
-                ) as response:
-                    version = json.loads(response.read().decode("utf-8"))
+                version = await asyncio.to_thread(self._cdp_version, session.cdp_port)
                 async with websockets.connect(version["webSocketDebuggerUrl"], proxy=None) as ws:
                     await ws.send(json.dumps({"id": 1, "method": "Browser.close"}))
                     await asyncio.sleep(0.3)
@@ -336,7 +337,7 @@ class BiliLoginManager:
                 except OSError:
                     pass
         # 兜底：清除仍占用该 profile 的浏览器进程（避免窗口残留）
-        self._kill_profile_browsers(session.profile_dir)
+        await asyncio.to_thread(self._kill_profile_browsers, session.profile_dir)
         if not session.cookies:
             self.session = None
         return {"ok": True, "message": "登录会话已结束"}

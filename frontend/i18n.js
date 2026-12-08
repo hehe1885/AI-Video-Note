@@ -3,7 +3,9 @@
     'use strict';
     const STORAGE_KEY = 'vtn_ui_language';
     const catalog = window.AIVideoNoteEnglish || {};
-    const replacements = Object.entries(catalog).sort((a, b) => b[0].length - a[0].length);
+    const replacements = Object.entries(catalog)
+        .filter(([source]) => source.length >= 2)
+        .sort((a, b) => b[0].length - a[0].length);
     const browserLanguage = typeof navigator !== 'undefined' ? navigator.language || 'en' : 'en';
     let language = /^zh(?:[-_]|$)/i.test(browserLanguage) ? 'zh-CN' : 'en';
     let savedLanguage = null;

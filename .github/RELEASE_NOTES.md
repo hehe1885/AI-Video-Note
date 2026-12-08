@@ -1,14 +1,14 @@
-# 1.0.4
+# 1.1.0
 
-- 修复 Windows 安装版在 CPU 或 GPU 转写长音频后，因字幕结果过大而一直停在「语音转写」的问题。
-- 转写结果读取失败时，任务会显示错误并回收转写进程。
-- 取消转写后会限时回收无响应的子进程，释放后续任务的转写槽位。
-- 修复模型断点续传、B 站分 P 截图错配，以及 Obsidian 笔记更改编码后无法删除任务的问题。
+- 新增 4 档字幕 AI 校对模式切换（关闭 / 仅笔记 / 仅字幕 / 全部开启），灵活控制是否进行 AI 字幕复核。
+- 优化笔记生成、字幕校对、AI 截图规划/审核/裁剪、B 站多 P 字幕拉取、历史列表读取与公式渲染的并发调度与流水线并行，大幅提升整体处理速度且不损失生成质量。
+- 强化工作区目录隔离、DPAPI 凭据加解密与熵校验、Windows 保留文件名清洗及网络 Cookie 边界保护。
+- 修复长任务并发轮询竞态、Windows 日志锁死重复写入、GPU/CUDA 回退状态污染、字幕人工核对与中英文切换还原等大量稳定性问题。
 
-- Fix a hang in the Windows installer build when CPU or GPU transcription returns a large transcript.
-- Show an error and clean up the transcription process if the result cannot be read.
-- Reap unresponsive transcription workers after cancellation so queued tasks can start.
-- Fix model download resumption, screenshot routing for Bilibili parts, and task deletion after an Obsidian note changes encoding.
+- Added a 4-mode AI subtitle proofreading toggle (Off / Notes only / Transcripts only / Both) for flexible review control.
+- Parallelized note synthesis and hierarchical merging, subtitle review detection, AI screenshot planning/verification/cropping, multi-part Bilibili subtitle fetching, history index caching, and batch formula rendering for significant lossless speedups.
+- Hardened workspace isolation, DPAPI secret encryption and entropy validation, Windows reserved filename sanitization, and per-platform cookie boundaries.
+- Fixed concurrency polling races, Windows log-rollover duplication under file locks, GPU/CUDA fallback poisoning, transcript review UI glitches, and EN/ZH localization round-tripping.
 
 ## 中文
 

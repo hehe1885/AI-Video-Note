@@ -3,8 +3,10 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 import json
 import os
+import shutil
 import tempfile
 import threading
+import uuid
 
 DEFAULT_DAYS = 2
 _streams = {}
@@ -68,6 +70,7 @@ class DailyLogStream:
         self.file = None
         self.day = datetime.fromtimestamp(self.path.stat().st_mtime).date() if self.path.exists() else date.today()
         self.stopped = threading.Event()
+        self._last_clean_day = None
         self.maintain()
         _streams[self.workspace] = self
         self.worker = threading.Thread(target=self._periodic_cleanup, name='log-retention', daemon=True)
@@ -75,6 +78,8 @@ class DailyLogStream:
 
     def maintain(self):
         with self.lock:
+            if self.stopped.is_set():
+                return
             today = date.today()
             if self.day != today:
                 if self.file:
@@ -88,19 +93,32 @@ class DailyLogStream:
                         archive.parent.mkdir(parents=True, exist_ok=True)
                         # Append when a clock change produced this archive already.
                         if archive.exists():
-                            with archive.open('ab') as output, self.path.open('rb') as source:
-                                import shutil
-                                shutil.copyfileobj(source, output)
-                            self.path.unlink()
+                            staged = self.path.with_name(f'_app.{uuid.uuid4().hex}.rolling.tmp')
+                            self.path.rename(staged)
+                            try:
+                                with archive.open('ab') as output, staged.open('rb') as source:
+                                    shutil.copyfileobj(source, output)
+                                staged.unlink()
+                            except OSError:
+                                if staged.exists() and not self.path.exists():
+                                    try:
+                                        staged.rename(self.path)
+                                    except OSError:
+                                        pass
+                                raise
                         else:
                             self.path.rename(archive)
                     except OSError:
                         # Native subprocesses can hold the file on Windows; keep logging and retry.
                         self.file = self.path.open('a', encoding='utf-8', buffering=1)
+                        if self._last_clean_day != today:
+                            self._last_clean_day = today
+                            clean_archives(self.workspace, load_days(self.workspace), today)
                         return
                 self.day = today
             if self.file is None:
                 self.file = self.path.open('a', encoding='utf-8', buffering=1)
+            self._last_clean_day = today
             clean_archives(self.workspace, load_days(self.workspace), today)
 
     def _periodic_cleanup(self):
@@ -118,10 +136,14 @@ class DailyLogStream:
 
     def flush(self):
         with self.lock:
-            self.file.flush()
+            if self.file is not None:
+                self.file.flush()
 
     def fileno(self):
-        return self.file.fileno()
+        with self.lock:
+            if self.file is None:
+                raise ValueError('I/O operation on closed file')
+            return self.file.fileno()
 
     def isatty(self):
         return False
@@ -131,7 +153,9 @@ class DailyLogStream:
         with self.lock:
             if _streams.get(self.workspace) is self:
                 _streams.pop(self.workspace, None)
-            self.file.close()
+            if self.file is not None:
+                self.file.close()
+                self.file = None
 
 
 def open_log_stream(workspace: Path) -> DailyLogStream:

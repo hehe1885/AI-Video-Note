@@ -62,30 +62,62 @@ class CodexHeader:
 
 def communicate_with_report(process, input_data, report):
     """Drain both pipes concurrently and report only the trusted CLI startup header."""
+    import errno
     header=CodexHeader()
-    def drain():
+    stdout_chunks=[]
+    def drain_stderr():
         while True:
-            line=process.stderr.readline(4096)
+            try:
+                line=process.stderr.readline(4096)
+            except (OSError, ValueError):
+                break
             if not line: break
             update=header.feed(line)
-            if update: report(update)
-    reader=threading.Thread(target=drain,daemon=True)
-    reader.start()
+            if update:
+                try:
+                    report(update)
+                except Exception:
+                    pass
+    def drain_stdout():
+        try:
+            data=process.stdout.read()
+            if data:
+                stdout_chunks.append(data)
+        except (OSError, ValueError):
+            pass
+    stderr_reader=threading.Thread(target=drain_stderr,daemon=True)
+    stdout_reader=threading.Thread(target=drain_stdout,daemon=True)
+    stderr_reader.start()
+    stdout_reader.start()
     try:
         try:
             process.stdin.write(input_data)
             process.stdin.flush()
         except BrokenPipeError:
             pass
+        except OSError as exc:
+            if exc.errno not in (errno.EINVAL, errno.EPIPE):
+                raise
         finally:
-            process.stdin.close()
-        stdout=process.stdout.read()
+            try:
+                process.stdin.close()
+            except (BrokenPipeError, OSError):
+                pass
+        stdout_reader.join()
         process.wait()
-        reader.join()
-        return stdout, b''
+        stderr_reader.join()
+        return b''.join(stdout_chunks), b''
     finally:
-        process.stdout.close()
-        if not reader.is_alive(): process.stderr.close()
+        if stdout_reader.is_alive():
+            stdout_reader.join(timeout=1)
+        if stderr_reader.is_alive():
+            stderr_reader.join(timeout=1)
+        if not stdout_reader.is_alive():
+            try: process.stdout.close()
+            except OSError: pass
+        if not stderr_reader.is_alive():
+            try: process.stderr.close()
+            except OSError: pass
 
 def claude_report(events):
     models=[]
@@ -177,7 +209,9 @@ def claude_model_options(command):
         for line in result.stdout.decode('utf-8',errors='replace').splitlines():
             try: event=json.loads(line)
             except ValueError: continue
-            response=event.get('response',{}) if isinstance(event,dict) else {}
+            if not isinstance(event,dict): continue
+            response=event.get('response')
+            if not isinstance(response,dict): continue
             if event.get('type')!='control_response' or response.get('request_id')!='model-discovery' or response.get('subtype')!='success': continue
             payload=response.get('response',{})
             for model in payload.get('models',[]) if isinstance(payload,dict) else []:

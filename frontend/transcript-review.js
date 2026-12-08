@@ -146,6 +146,16 @@
         closeModal();
         syncNotice();
     }
+    function setModalControlDisabled(disabled) {
+        ['transcriptReviewLaterBtn', 'transcriptReviewKeepBtn', 'transcriptReviewApplyBtn'].forEach(id => {
+            if (node(id)) node(id).disabled = disabled;
+        });
+    }
+    function setModalAuxDisabled(disabled) {
+        ['transcriptReviewAudioBtn', 'transcriptReviewAiBtn'].forEach(id => {
+            if (node(id)) node(id).disabled = disabled;
+        });
+    }
     function clearTask(taskId) {
         if (!taskId) return;
         pendingQueue.delete(taskId);
@@ -154,7 +164,8 @@
             view = null;
             deferredTaskId = null;
             closeModal();
-            if (node('transcriptReviewLaterBtn')) node('transcriptReviewLaterBtn').disabled = false;
+            setModalControlDisabled(false);
+            setModalAuxDisabled(false);
             promoteNext();
             return;
         }
@@ -171,7 +182,8 @@
         view = null;
         deferredTaskId = null;
         closeModal();
-        if (node('transcriptReviewLaterBtn')) node('transcriptReviewLaterBtn').disabled = false;
+        setModalControlDisabled(false);
+        setModalAuxDisabled(false);
         updateModalHeader();
         syncNotice();
     }
@@ -195,8 +207,8 @@
     };
     function setIcon(button, name, label) {
         button.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icons[name]}</svg>`;
-        button.setAttribute('aria-label', tr(label));
-        button.setAttribute('title', tr(label));
+        button.setAttribute('aria-label', label);
+        button.setAttribute('title', label);
     }
     function updateAudio(record) {
         const player = record.player;
@@ -232,8 +244,8 @@
             if (!active()) record.player.pause();
         } catch (error) {
             if (active() && record.requestVersion === request && error.name !== 'AbortError') {
-                record.error.textContent = tr(error.name === 'NotAllowedError'
-                    ? '音频已准备，请点击播放器播放' : '音频播放失败，请重试');
+                record.error.textContent = error.name === 'NotAllowedError'
+                    ? '音频已准备，请点击播放器播放' : '音频播放失败，请重试';
                 record.retry.hidden = error.name === 'NotAllowedError';
             }
         }
@@ -245,7 +257,7 @@
         const button = node('transcriptReviewResolvedBtn');
         if (button) {
             button.hidden = !accepted.size;
-            button.textContent = `${tr(state.showAccepted ? '收起已采纳项' : '查看已采纳项')} (${accepted.size})`;
+            button.textContent = `${state.showAccepted ? '收起已采纳项' : '查看已采纳项'} (${accepted.size})`;
         }
     }
     function acceptHigh() {
@@ -266,8 +278,8 @@
         state.showAccepted = false;
         updateAccepted(state);
         node('transcriptReviewStatus').textContent = count
-            ? `${tr('本次已采纳')} ${count} ${tr('条高可信建议；剩余待核对')} ${state.items.length - state.accepted.size} ${tr('条。点击“应用修改并继续”后保存。')}`
-            : tr('没有可批量采纳的新建议；手动修改的内容已保留。');
+            ? `本次已采纳 ${count} 条高可信建议；剩余待核对 ${state.items.length - state.accepted.size} 条。点击“应用修改并继续”后保存。`
+            : '没有可批量采纳的新建议；手动修改的内容已保留。';
     }
     async function requestAudio(itemId = null) {
         const state = view;
@@ -276,39 +288,44 @@
             !state.accepted.has(item.id) && !item.audio_review &&
             (!item.suggestion || !Number.isFinite(item.confidence) || item.confidence < .9));
         if (!items.length) {
-            node('transcriptReviewStatus').textContent = tr('没有尚未核对的存疑音频。');
+            node('transcriptReviewStatus').textContent = '没有尚未核对的存疑音频。';
             return;
         }
         state.aiBusy = true;
-        node('transcriptReviewAudioBtn').disabled = true;
-        node('transcriptReviewAiBtn').disabled = true;
+        setModalAuxDisabled(true);
         stopAudio(state);
         let completed = 0;
         try {
             for (const item of items) {
                 if (!current(state) || modal().hidden) break;
-                node('transcriptReviewStatus').textContent = `${tr('正在识别音频并复核')} (${completed + 1}/${items.length})…`;
+                node('transcriptReviewStatus').textContent = `正在识别音频并复核 (${completed + 1}/${items.length})…`;
                 const data = await readResponse(await fetchWithTimeout(`${API_BASE}/task/${encodeURIComponent(state.taskId)}/transcript-review/${encodeURIComponent(item.id)}/audio-review`, {
                     method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({revision: state.revision})
                 }, 180000), '音频核对失败');
                 if (!current(state)) return;
                 if (data.revision !== state.revision || data.item?.id !== item.id || data.item.original !== item.original)
                     throw Error(tr('待确认内容已变化，请刷新任务后重试'));
-                const drafts = new Map([...state.editors].map(([id, editor]) => [id, editor.value]));
+                const drafts = new Map();
+                state.items.forEach(row => {
+                    const value = state.editors.get(row.id)?.value;
+                    if (value === undefined) return;
+                    if (state.accepted.has(row.id) || (value !== row.original && value !== row.suggestion)) {
+                        drafts.set(row.id, value);
+                    }
+                });
                 state.items = state.items.map(row => row.id === item.id ? data.item : row);
                 stopAudio(state, true);
                 render(state);
                 drafts.forEach((value, id) => { if (state.editors.has(id)) state.editors.get(id).value = value; });
                 completed++;
             }
-            if (current(state)) node('transcriptReviewStatus').textContent = `${tr('音频复核已完成')} (${completed}/${items.length})${tr('；请确认建议，字幕尚未修改。')}`;
+            if (current(state)) node('transcriptReviewStatus').textContent = `音频复核已完成 (${completed}/${items.length})；请确认建议，字幕尚未修改。`;
         } catch (error) {
-            if (current(state)) node('transcriptReviewStatus').textContent = error.message || tr('音频核对失败');
+            if (current(state)) node('transcriptReviewStatus').textContent = error.message || '音频核对失败';
         } finally {
             state.aiBusy = false;
             if (current(state)) {
-                node('transcriptReviewAudioBtn').disabled = false;
-                node('transcriptReviewAiBtn').disabled = false;
+                setModalAuxDisabled(false);
             }
         }
     }
@@ -365,7 +382,7 @@
             label.htmlFor = editor.id;
             editable.append(label, editor);
             const grade = confidence === null ? '未评估' : confidence >= .9 ? '高' : confidence >= .6 ? '中' : '低';
-            const badge = textElement('span', `${tr('AI可信度：')}${tr(grade)}${confidence === null ? '' : ` · ${Math.round(confidence * 100)}%`}`, 'transcript-review-confidence');
+            const badge = textElement('span', `AI可信度：${grade}${confidence === null ? '' : ` · ${Math.round(confidence * 100)}%`}`, 'transcript-review-confidence');
             badge.dataset.level = confidence === null ? 'unknown' : confidence >= .9 ? 'high' : confidence >= .6 ? 'medium' : 'low';
             editable.append(badge);
             const actions = document.createElement('div');
@@ -432,7 +449,7 @@
                 player.addEventListener(event, () => updateAudio(record)));
             player.addEventListener('error', () => {
                 if (!current(state) || modal().hidden) return;
-                error.textContent = tr('音频播放失败，请重试'); retry.hidden = false;
+                error.textContent = '音频播放失败，请重试'; retry.hidden = false;
                 updateAudio(record);
             });
             updateAudio(record);
@@ -444,9 +461,8 @@
             ? '自动检查未完成。请核对以下字幕，确认原文或修改后继续。'
             : 'AI已完成字幕校对。请核对修改建议，确认后继续处理。';
         node('transcriptReviewStatus').textContent = '';
-        node('transcriptReviewKeepBtn').disabled = false;
-        node('transcriptReviewApplyBtn').disabled = false;
-        node('transcriptReviewLaterBtn').disabled = false;
+        setModalControlDisabled(false);
+        setModalAuxDisabled(Boolean(state.aiBusy));
         state.loaded = true;
         updateAccepted(state);
     }
@@ -578,9 +594,8 @@
             view = null;
             deferredTaskId = null;
             closeModal();
-            ['transcriptReviewLaterBtn', 'transcriptReviewKeepBtn', 'transcriptReviewApplyBtn'].forEach(id => {
-                if (node(id)) node(id).disabled = false;
-            });
+            setModalControlDisabled(false);
+            setModalAuxDisabled(false);
         }
         if (!view && modal()) promoteNext();
         if (typeof currentTaskId === 'string' && currentTaskId && pendingQueue.has(currentTaskId)) {
@@ -621,7 +636,11 @@
                 if (node(id)) node(id).disabled = false;
             });
             clearTask(state.taskId);
-            schedulePoll(state.taskId, 0);
+            if (state.taskId === currentTaskId) {
+                schedulePoll(state.taskId, 0);
+            } else {
+                window.scheduleBackgroundTaskSync?.(0);
+            }
             if (typeof loadRecentTasks === 'function') loadRecentTasks(true);
         } catch (error) {
             if (current(state)) node('transcriptReviewStatus').textContent = error.message || '确认字幕失败，请重试';
@@ -638,8 +657,8 @@
         const state = view;
         if (!state || !state.loaded || state.saving || state.aiBusy) return;
         state.aiBusy = true;
-        node('transcriptReviewAiBtn').disabled = true;
-        node('transcriptReviewStatus').textContent = tr('正在请求AI校对…');
+        setModalAuxDisabled(true);
+        node('transcriptReviewStatus').textContent = '正在请求AI校对…';
         const drafts = new Map();
         state.items.forEach(item => {
             const value = state.editors.get(item.id)?.value;
@@ -647,7 +666,7 @@
         });
         state.editors.forEach(editor => { editor.readOnly = true; });
         state.pendingDrafts = drafts;
-        stopAudio(state, true);
+        stopAudio(state);
         try {
             const data = await readResponse(await fetchWithTimeout(`${API_BASE}/task/${encodeURIComponent(state.taskId)}/transcript-review/ai`, {
                 method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({revision:state.revision})
@@ -655,18 +674,19 @@
             if (!current(state)) return;
             if (data.queued) {
                 state.pendingDrafts = drafts;
-                node('transcriptReviewStatus').textContent = tr('已记录AI校对请求，请让Agent读取当前任务并提交建议。');
+                node('transcriptReviewStatus').textContent = '已记录AI校对请求，请让Agent读取当前任务并提交建议。';
             } else {
                 state.revision = data.revision;
+                stopAudio(state, true);
                 await load(state);
                 drafts.forEach((value, id) => { if (state.editors.has(id)) state.editors.get(id).value = value; });
             }
         } catch (error) {
-            if (current(state)) node('transcriptReviewStatus').textContent = error.message || tr('AI校对失败');
+            if (current(state)) node('transcriptReviewStatus').textContent = error.message || 'AI校对失败';
         } finally {
             state.aiBusy = false;
             state.editors?.forEach(editor => { editor.readOnly = false; });
-            node('transcriptReviewAiBtn').disabled = false;
+            if (current(state)) setModalAuxDisabled(false);
         }
     }
     document.addEventListener('DOMContentLoaded', () => {

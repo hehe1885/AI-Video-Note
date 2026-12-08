@@ -169,10 +169,19 @@ class WhisperTranscriber:
         gpu_known_bad = self._gpu_unusable
         asr_diagnostics.emit(f'准备加载语音识别模型：{model_name}；请求设备 {"CUDA" if use_gpu else "CPU"}')
         load_started = time.monotonic()
-        cache_key, device = self._ensure_model(
-            WhisperModel, model_name, model_to_load, use_gpu, cancel_event,
-            **({"allow_cpu_fallback": False} if not allow_cpu_fallback else {}),
-        )
+        def checkout_model(want_gpu: bool, can_cpu_fallback: bool = True):
+            while True:
+                key, dev = self._ensure_model(
+                    WhisperModel, model_name, model_to_load, want_gpu, cancel_event,
+                    **({"allow_cpu_fallback": False} if not can_cpu_fallback else {}),
+                )
+                with self._model_lock:
+                    instance = self._models.get(key)
+                    actual = self._actual_models.get(key, model_to_load)
+                if instance is not None:
+                    return instance, actual, key, dev
+
+        loaded_model, actual_model, cache_key, device = checkout_model(use_gpu, allow_cpu_fallback)
         load_seconds = round(time.monotonic() - load_started, 1)
         if cancel_event is not None and cancel_event.is_set():
             raise TranscriptionCancelledError()
@@ -185,20 +194,19 @@ class WhisperTranscriber:
             asr_diagnostics.emit(fallback_note or 'CUDA 此前已不可用，本次直接使用 CPU')
 
         def report_device():
-            loaded = self._models[cache_key]
-            native = getattr(loaded, 'model', loaded)
+            native = getattr(loaded_model, 'model', loaded_model)
             actual_device = str(getattr(native, 'device', device)).upper()
             indices = getattr(native, 'device_index', None)
             if actual_device == 'CUDA' and indices is not None:
                 actual_device += ':' + ','.join(map(str, indices)) if isinstance(indices, (list, tuple)) else ':' + str(indices)
             precision = getattr(native, 'compute_type', None) or '未知'
-            asr_diagnostics.model_ready(self._actual_models.get(cache_key, model_to_load), actual_device, precision)
+            asr_diagnostics.model_ready(actual_model, actual_device, precision)
 
         report_device()
         transcribe_started = time.monotonic()
         def decode():
-            raw, info = self._run_model(self._models[cache_key], media_path, initial_prompt, device,
-                                        model_name=self._actual_models.get(cache_key, model_to_load))
+            raw, info = self._run_model(loaded_model, media_path, initial_prompt, device,
+                                        model_name=actual_model)
             records = []
             last_beat = time.monotonic()
             # CUDA can fail while advancing this lazy generator, after transcribe()
@@ -231,7 +239,7 @@ class WhisperTranscriber:
                 "CUDA 12 / cuDNN 9 等依赖请在显卡加速设置中检查，按官方说明修复后重启程序。"
             )
             asr_diagnostics.emit(fallback_note)
-            cache_key, device = self._ensure_model(WhisperModel, model_name, model_to_load, False, cancel_event)
+            loaded_model, actual_model, cache_key, device = checkout_model(False)
             report_device()
             records, info = decode()
         def check_cancel():
@@ -247,7 +255,7 @@ class WhisperTranscriber:
 
         segments, recovery = retry_regions(
             records, float(info.duration or 0), media_path,
-            lambda clip: self._run_model(self._models[cache_key], clip, None, device, recovery=True),
+            lambda clip: self._run_model(loaded_model, clip, None, device, recovery=True),
             check_cancel, retry_heartbeat,
             expected_language=info.language if getattr(info, 'language_probability', 0) >= .8 else None,
         )
@@ -259,8 +267,8 @@ class WhisperTranscriber:
             "language": info.language,
             "language_probability": info.language_probability,
             "device": device,
-            "compute_type": getattr(getattr(self._models[cache_key], 'model', self._models[cache_key]), 'compute_type', None),
-            "model": self._actual_models.get(cache_key, model_name),
+            "compute_type": getattr(getattr(loaded_model, 'model', loaded_model), 'compute_type', None),
+            "model": actual_model,
             "requested_model": model_name,
             "duration": float(info.duration or 0),
             "duration_after_vad": float(info.duration_after_vad or 0),
@@ -322,12 +330,23 @@ class WhisperTranscriber:
         with self._model_lock:
             if cache_key in self._models:
                 return cache_key, device
+            # Resolve/download model files BEFORE attempting CUDA initialization so
+            # network/download/model-name errors never mark the GPU as unusable.
+            try:
+                prepared = self._prepare_model_reference(model_to_load, cancel_event)
+            except (TranscriptionCancelledError, asyncio.CancelledError):
+                raise
+            except Exception as download_error:
+                self._load_cached_base_or_raise(
+                    model_class, cache_key, model_name, device, download_error, cancel_event
+                )
+                return cache_key, device
             try:
                 self._models[cache_key] = self._load_model(
-                    model_class, model_to_load, device, compute_type, cancel_event
+                    model_class, model_to_load, device, compute_type, cancel_event, prepared=prepared
                 )
                 self._actual_models[cache_key] = model_to_load
-            except TranscriptionCancelledError:
+            except (TranscriptionCancelledError, asyncio.CancelledError):
                 raise
             except Exception as gpu_error:
                 if not use_gpu:
@@ -346,7 +365,7 @@ class WhisperTranscriber:
                     if cache_key not in self._models:
                         try:
                             self._models[cache_key] = self._load_model(
-                                model_class, model_to_load, device, "int8", cancel_event
+                                model_class, model_to_load, device, "int8", cancel_event, prepared=prepared
                             )
                             self._actual_models[cache_key] = model_to_load
                         except Exception as cpu_error:
@@ -355,17 +374,11 @@ class WhisperTranscriber:
                             )
         return cache_key, device
 
-    def _load_model(
+    def _prepare_model_reference(
         self,
-        model_class: Any,
         model_name: str,
-        device: str,
-        compute_type: str,
         cancel_event: threading.Event | None = None,
-    ) -> Any:
-        if device == "cuda":
-            from .gpu_runtime import activate_cuda_libraries
-            activate_cuda_libraries()
+    ) -> tuple[Path | None, str]:
         cached_path = self._cached_model_path(model_name)
         if not cached_path and self.download_root:
             # 自建下载（默认 hf-mirror 镜像），避免 huggingface_hub 对镜像的兼容问题
@@ -374,7 +387,24 @@ class WhisperTranscriber:
             # 那会把真正的网络/证书错误包装成“找不到 snapshot”。
             if not cached_path and self._last_download_error:
                 raise self._last_download_error
-        model_reference = str(cached_path) if cached_path else model_name
+        return cached_path, (str(cached_path) if cached_path else model_name)
+
+    def _load_model(
+        self,
+        model_class: Any,
+        model_name: str,
+        device: str,
+        compute_type: str,
+        cancel_event: threading.Event | None = None,
+        *,
+        prepared: tuple[Path | None, str] | None = None,
+    ) -> Any:
+        if device == "cuda":
+            from .gpu_runtime import activate_cuda_libraries
+            activate_cuda_libraries()
+        cached_path, model_reference = (
+            prepared if prepared is not None else self._prepare_model_reference(model_name, cancel_event)
+        )
         options: dict[str, Any] = {
             "device": device,
             "compute_type": compute_type,

@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import threading
 import time
 from pathlib import Path
@@ -128,7 +129,8 @@ class ParaformerTranscriber:
             target = directory / filename
             if self._file_complete(target):
                 continue
-            url = f"{HF_ENDPOINT}/{spec['repo']}/resolve/main/{filename}"
+            endpoint = (os.getenv("HF_ENDPOINT") or HF_ENDPOINT).rstrip("/")
+            url = f"{endpoint}/{spec['repo']}/resolve/main/{filename}"
             ok, error = download_to_file(url, target, HEADERS, cancel_event)
             if not ok:
                 last_error = error

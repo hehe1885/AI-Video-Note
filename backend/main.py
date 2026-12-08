@@ -168,7 +168,7 @@ NOTE_IMAGE_REF_RE = re.compile(
     rf"(!\[[^\]]*\]\()(?:\./)?(?:{FRAMES_DIR_NAME}|images)/([^)]+)\)"
 )
 
-app = FastAPI(title="AI Video Note API", version="1.0.4")
+app = FastAPI(title="AI Video Note API", version="1.1.0")
 detailed_logs.startup(WORKSPACE_DIR, app.version)
 
 
@@ -643,8 +643,9 @@ class SummarizeRequest(AgentModelSettings):
     resume_task_id: str | None = None
     source_task_id: str | None = None
     processing_mode: Literal["reuse", "restart"] = "reuse"
-    # transcript: ASR plus AI proofreading; no note generation
+    # transcript: ASR plus optional AI proofreading; no note generation
     output: Literal["note", "transcript"] = "note"
+    transcript_review_mode: Literal["none", "note", "transcript", "both"] = "both"
     generation_mode: Literal["api", "agent"] = "api"
     agent_execution: Literal["manual", "auto"] = "manual"
     agent_provider: Literal["codex", "claude", "antigravity", "qwen", "custom"] = "codex"
@@ -691,8 +692,9 @@ class SummarizeRequest(AgentModelSettings):
 
 
 class TranscribeRequest(AgentModelSettings):
-    """Transcription plus AI proofreading, using the selected API or Agent."""
+    """Transcription plus optional AI proofreading, using the selected API or Agent."""
     llm_config: LLMConfig = Field(default_factory=LLMConfig)
+    transcript_review_mode: Literal["none", "note", "transcript", "both"] = "both"
     generation_mode: Literal["api", "agent"] = "api"
     agent_execution: Literal["manual", "auto"] = "manual"
     agent_provider: Literal["codex", "claude", "antigravity", "qwen", "custom"] = "codex"
@@ -1011,6 +1013,7 @@ def write_task_manifest(
         "processing_mode": request.processing_mode,
         "generation_action": request.generation_action,
         "output": request.output,
+        "transcript_review_mode": request.transcript_review_mode,
         # 纯转录任务也进入网页历史，可以查看与下载字幕稿。
         "origin": origin,
         "summary_style": request.summary_style,
@@ -1083,6 +1086,7 @@ async def submit_video_task(
     if request.upload_task_id:
         # 本地上传的媒体位置记在上传任务上；此时 video_url 是后端目录里的文件路径，
         # 不是链接，不能进链接校验（否则必 422）。
+        ensure_task_loaded(request.upload_task_id)
         uploaded_task = tasks.get(request.upload_task_id)
         if not uploaded_task or uploaded_task.get("status") != "uploaded":
             raise HTTPException(status_code=400, detail="上传任务不存在或已经处理")
@@ -1132,7 +1136,10 @@ async def submit_video_task(
         if reused_task_id:
             if tasks.get(reused_task_id, {}).get("_deleting"):
                 raise HTTPException(status_code=409, detail="该任务正在删除，请稍后重试")
-            resume_dir = task_directory(reused_task_id)
+            try:
+                resume_dir = task_directory(reused_task_id)
+            except ValueError:
+                raise HTTPException(status_code=400, detail="非法任务 ID") from None
             if not resume_dir.is_dir():
                 raise HTTPException(status_code=404, detail="要继续的任务目录不存在")
             previous_source = source_url_from_task(resume_dir)
@@ -1152,7 +1159,10 @@ async def submit_video_task(
     if reused_task_id and tasks.get(reused_task_id, {}).get("_deleting"):
         raise HTTPException(status_code=409, detail="该任务正在删除，请稍后重试")
     if reused_task_id:
-        resume_dir = task_directory(reused_task_id)
+        try:
+            resume_dir = task_directory(reused_task_id)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="非法任务 ID") from None
         if not resume_dir.is_dir():
             raise HTTPException(status_code=404, detail="要继续的任务目录不存在")
 
@@ -1917,12 +1927,15 @@ async def run_diagnostics(request: Request) -> dict[str, Any]:
         "uptime_s": int(time.monotonic() - _STARTED_MONO),
     }
 
-    loopback = await asyncio.wait_for(
-        asyncio.to_thread(
-            _http_probe, f"http://127.0.0.1:{server_port}/api/health", 3.0, use_proxy=False
-        ),
-        timeout=6,
-    )
+    try:
+        loopback = await asyncio.wait_for(
+            asyncio.to_thread(
+                _http_probe, f"http://127.0.0.1:{server_port}/api/health", 3.0, use_proxy=False
+            ),
+            timeout=6,
+        )
+    except TimeoutError:
+        loopback = {"ok": False, "error": "TimeoutError: 探测超时"}
     identity = None
     try:
         identity = json.loads(str(loopback.get("body") or "null"))
@@ -1948,22 +1961,30 @@ async def run_diagnostics(request: Request) -> dict[str, Any]:
             "——代理/加速器多半僵死了：关掉它或重启电脑，软件不用重装"
         )
 
-    dns_checks = {
-        host: await asyncio.wait_for(asyncio.to_thread(_resolve_host, host), timeout=8)
-        for host in ("api.deepseek.com", "passport.bilibili.com")
-    }
+    dns_checks = {}
+    for host in ("api.deepseek.com", "passport.bilibili.com"):
+        try:
+            dns_checks[host] = await asyncio.wait_for(asyncio.to_thread(_resolve_host, host), timeout=8)
+        except TimeoutError:
+            dns_checks[host] = {"ok": False, "error": "TimeoutError: 探测超时"}
     checks["dns"] = dns_checks
     if all(not entry.get("ok") for entry in dns_checks.values()):
         hints.append("两个域名都解析失败——DNS 或网络本身有问题：换手机热点试一次，不行再重启电脑")
 
-    direct = await asyncio.wait_for(
-        asyncio.to_thread(_http_probe, "https://api.deepseek.com", 5.0, use_proxy=False),
-        timeout=9,
-    )
-    via_proxy = await asyncio.wait_for(
-        asyncio.to_thread(_http_probe, "https://api.deepseek.com", 5.0, use_proxy=True),
-        timeout=9,
-    )
+    try:
+        direct = await asyncio.wait_for(
+            asyncio.to_thread(_http_probe, "https://api.deepseek.com", 5.0, use_proxy=False),
+            timeout=9,
+        )
+    except TimeoutError:
+        direct = {"ok": False, "error": "TimeoutError: 探测超时"}
+    try:
+        via_proxy = await asyncio.wait_for(
+            asyncio.to_thread(_http_probe, "https://api.deepseek.com", 5.0, use_proxy=True),
+            timeout=9,
+        )
+    except TimeoutError:
+        via_proxy = {"ok": False, "error": "TimeoutError: 探测超时"}
     checks["outbound"] = {"direct": direct, "with_system_proxy": via_proxy}
     if direct.get("ok") and not via_proxy.get("ok"):
         hints.append("直连通、带系统代理出不去——就是本机代理/加速器的问题，关掉它即可，不用重启电脑")
@@ -2046,53 +2067,55 @@ async def upload_video(
     }
     written = 0
     try:
-        async with aiofiles.open(file_path, "wb") as destination:
-            while chunk := await file.read(1024 * 1024):
-                written += len(chunk)
-                await destination.write(chunk)
-    except Exception:
+        try:
+            async with aiofiles.open(file_path, "wb") as destination:
+                while chunk := await file.read(1024 * 1024):
+                    written += len(chunk)
+                    await destination.write(chunk)
+        finally:
+            await file.close()
+
+        log_lines: list[str] = [f"文件已上传：{filename}"]
+        # 大视频且不需要截图时：提取音频、删除原视频，减少工作目录体积
+        if (
+            written >= LARGE_UPLOAD_EXTRACT_BYTES
+            and suffix in VIDEO_CONTAINER_SUFFIXES
+            and not wants_screenshots
+            and retain_media is not True
+        ):
+            audio_path = task_dir / "input.m4a"
+            try:
+                extracted = await asyncio.to_thread(
+                    video_processor.extract_audio_track, file_path, audio_path
+                )
+            except Exception:
+                extracted = None
+            if extracted is not None and extracted.is_file():
+                original_size = written
+                file_path.unlink(missing_ok=True)
+                file_path = audio_path
+                log_lines.append(
+                    f"大视频已提取音频：{format_bytes_size(original_size)} → "
+                    f"{format_bytes_size(audio_path.stat().st_size)}（原视频已清理；"
+                    "如需截图请取消勾选该任务后重新上传）"
+                )
+            else:
+                log_lines.append(
+                    "视频较大，未能提取音频，将直接用原文件转写（不影响使用）"
+                )
+
+        tasks[task_id] = new_task(status="uploaded", task_id=task_id)
+        tasks[task_id].update(
+            uploaded_file_path=str(file_path),
+            uploaded_filename=filename,
+            logs=log_lines,
+        )
+        write_upload_manifest(task_id, filename)
+        persist_task_runtime(task_id)
+    except BaseException:
+        tasks.pop(task_id, None)
         shutil.rmtree(task_dir, ignore_errors=True)
         raise
-    finally:
-        await file.close()
-
-    log_lines: list[str] = [f"文件已上传：{filename}"]
-    # 大视频且不需要截图时：提取音频、删除原视频，减少工作目录体积
-    if (
-        written >= LARGE_UPLOAD_EXTRACT_BYTES
-        and suffix in VIDEO_CONTAINER_SUFFIXES
-        and not wants_screenshots
-        and retain_media is not True
-    ):
-        audio_path = task_dir / "input.m4a"
-        try:
-            extracted = await asyncio.to_thread(
-                video_processor.extract_audio_track, file_path, audio_path
-            )
-        except Exception:
-            extracted = None
-        if extracted is not None and extracted.is_file():
-            original_size = written
-            file_path.unlink(missing_ok=True)
-            file_path = audio_path
-            log_lines.append(
-                f"大视频已提取音频：{format_bytes_size(original_size)} → "
-                f"{format_bytes_size(audio_path.stat().st_size)}（原视频已清理；"
-                "如需截图请取消勾选该任务后重新上传）"
-            )
-        else:
-            log_lines.append(
-                "视频较大，未能提取音频，将直接用原文件转写（不影响使用）"
-            )
-
-    tasks[task_id] = new_task(status="uploaded", task_id=task_id)
-    tasks[task_id].update(
-        uploaded_file_path=str(file_path),
-        uploaded_filename=filename,
-        logs=log_lines,
-    )
-    write_upload_manifest(task_id, filename)
-    persist_task_runtime(task_id)
     return {"task_id": task_id, "file_path": str(file_path), "filename": filename}
 
 
@@ -2128,11 +2151,19 @@ def build_note_bundle(note_text: str, task_dir: Path, note_filename: str) -> byt
 
 @app.post("/api/task/{task_id}/cancel")
 async def cancel_task(task_id: str) -> dict[str, Any]:
+    ensure_task_loaded(task_id)
     task = tasks.get(task_id)
     if task is None:
         raise HTTPException(status_code=404, detail="任务不存在")
     if task["status"] in {"completed", "failed", "cancelled"}:
         raise HTTPException(status_code=409, detail="任务已经结束")
+
+    if task["status"] == "uploaded":
+        task.update(status="cancelled", step_name="已取消", _cancel_requested=True, error=None)
+        task.setdefault("logs", []).append("任务已取消")
+        finish_task_timing(task)
+        persist_task_runtime(task_id)
+        return {"cancelled": True, "status": "cancelled", "elapsed_seconds": task_elapsed_seconds(task)}
 
     if task["status"] == "awaiting_agent":
         task.update(status="cancelled", step_name="已取消", _cancel_requested=True, _agent_auto_running=False)
@@ -2208,7 +2239,7 @@ async def delete_task(task_id: str) -> dict[str, bool]:
     except ValueError:
         raise HTTPException(status_code=400, detail="非法任务 ID") from None
     job = running_jobs.get(task_id)
-    if tasks[task_id].get("_exporting") or tasks[task_id].get("_agent_finishing") or tasks[task_id].get("_agent_auto_running") or tasks[task_id].get("_agent_capture") or (job and not job.done()) or tasks[task_id].get("status") in {"queued", "processing", "cancelling"}:
+    if tasks[task_id].get("_deleting") or tasks[task_id].get("_exporting") or tasks[task_id].get("_agent_finishing") or tasks[task_id].get("_agent_auto_running") or tasks[task_id].get("_agent_capture") or (job and not job.done()) or tasks[task_id].get("status") in {"pending", "queued", "processing", "cancelling"}:
         raise HTTPException(status_code=409, detail="任务仍在运行，请先取消并等待其停止")
     from .task_dependencies import preserve_reused_inputs
     try:
@@ -2254,7 +2285,8 @@ async def delete_task(task_id: str) -> dict[str, bool]:
         remove_file_entries(WORKSPACE_DIR, "video", videos)
         await video_processor.cleanup(task_id)
     except OSError as exc:
-        tasks[task_id].pop("_deleting", None)
+        if task_id in tasks:
+            tasks[task_id].pop("_deleting", None)
         if directory.is_dir():
             # Restore metadata without overwriting any newer runtime snapshot.
             task_storage.update_manifest(directory, lambda current: current.update(
@@ -2620,10 +2652,15 @@ SAFE_NAME_LIMIT = 80
 
 
 def _safe_filename(value: str) -> str:
-    """把标题清洗为安全的文件名：只去掉 Windows 非法字符，保留中文标点。"""
+    """把标题清洗为安全的文件名：去掉 Windows 非法字符、尾点与保留设备名，保留中文标点。"""
     invalid = set('\\/:*?"<>|')
     cleaned = "".join(char for char in value if char not in invalid and ord(char) >= 32)
-    return (cleaned.strip() or "video-notes")[:SAFE_NAME_LIMIT]
+    cleaned = cleaned.strip(" .")[:SAFE_NAME_LIMIT].rstrip(" .")
+    if not cleaned or cleaned in {".", ".."}:
+        return "video-notes"
+    if re.fullmatch(r"(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?", cleaned, re.I):
+        cleaned = f"_{cleaned}"[:SAFE_NAME_LIMIT].rstrip(" .")
+    return cleaned or "video-notes"
 
 
 def download_stem(title: str, meta: dict[str, Any], output: str = "note") -> str:

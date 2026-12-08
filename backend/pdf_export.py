@@ -141,12 +141,23 @@ def build_pdf_document(content, task_dir, title='视频笔记'):
         elif kind=='tr_open':row=[]
         elif kind=='tr_close':rows.append(row);row=None
         elif kind=='table_close':
-            columns=max(map(len,rows),default=1)
-            cells=[[inline(cell,body,width/columns-14) for cell in row] for row in rows]
-            table=LongTable(cells,colWidths=[width/columns]*columns,repeatRows=1,splitByRow=1,splitInRow=1,hAlign='LEFT')
+            columns=max((len(r) for r in rows),default=0)
+            if not rows or columns<=0:
+                rows=None
+                continue
+            col_width=width/columns
+            hpad=min(7.0,max(1.0,(col_width-4.0)/2.0)) if col_width>4.0 else 0.0
+            cell_available=max(4.0,col_width-hpad*2)
+            cells=[]
+            for r in rows:
+                rendered=[inline(cell,body,cell_available) for cell in r[:columns]]
+                if len(rendered)<columns:
+                    rendered.extend(['']*(columns-len(rendered)))
+                cells.append(rendered)
+            table=LongTable(cells,colWidths=[col_width]*columns,repeatRows=1,splitByRow=1,splitInRow=1,hAlign='LEFT')
             table.setStyle(TableStyle([('BACKGROUND',(0,0),(-1,0),colors.HexColor('#eaf0f6')),
                 ('GRID',(0,0),(-1,-1),.4,colors.HexColor('#cbd5e1')),('VALIGN',(0,0),(-1,-1),'TOP'),
-                ('LEFTPADDING',(0,0),(-1,-1),7),('RIGHTPADDING',(0,0),(-1,-1),7),
+                ('LEFTPADDING',(0,0),(-1,-1),hpad),('RIGHTPADDING',(0,0),(-1,-1),hpad),
                 ('TOPPADDING',(0,0),(-1,-1),6),('BOTTOMPADDING',(0,0),(-1,-1),6)]))
             story.extend([table,Spacer(1,12)]);rows=None
         elif kind=='inline':

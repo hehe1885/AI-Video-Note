@@ -408,13 +408,13 @@ class VideoProcessor:
         pages_to_transcribe: list[BiliPage] = []
         first_error = ""
         saw_track_without_segments = False
-        for page in selected:
+
+        async def _fetch_one_page(page: BiliPage):
             track = await asyncio.to_thread(
                 self._bilibili_subtitle_track, video.bvid, video.aid, page.cid, cookie
             )
             if not track:
-                pages_to_transcribe.append(page)
-                continue
+                return ("missing", None, "")
             try:
                 payload = await asyncio.to_thread(
                     self._download_text,
@@ -425,18 +425,39 @@ class VideoProcessor:
                 )
                 segments = parse_subtitle_payload(payload, "json")
             except Exception as exc:
-                pages_to_transcribe.append(page)
-                first_error = first_error or f"{type(exc).__name__}: {exc}"
-                continue
+                return ("error", None, f"{type(exc).__name__}: {exc}")
             if not segments:
-                pages_to_transcribe.append(page)
-                saw_track_without_segments = True
-                continue
-            subtitle_by_page[page.page] = SubtitleResult(
-                segments=segments,
-                language=track["language"],
-                source="bilibili_ai_subtitle",
+                return ("empty", None, "")
+            return (
+                "ok",
+                SubtitleResult(
+                    segments=segments,
+                    language=track["language"],
+                    source="bilibili_ai_subtitle",
+                ),
+                "",
             )
+
+        if len(selected) <= 1:
+            outcomes = [await _fetch_one_page(page) for page in selected]
+        else:
+            semaphore = asyncio.Semaphore(4)
+
+            async def _fetch_limited(page: BiliPage):
+                async with semaphore:
+                    return await _fetch_one_page(page)
+
+            outcomes = list(await asyncio.gather(*(_fetch_limited(page) for page in selected)))
+
+        for page, (status, subtitle_result, error_detail) in zip(selected, outcomes):
+            if status == "ok" and subtitle_result is not None:
+                subtitle_by_page[page.page] = subtitle_result
+            else:
+                pages_to_transcribe.append(page)
+                if status == "error":
+                    first_error = first_error or error_detail
+                elif status == "empty":
+                    saw_track_without_segments = True
         if subtitle_by_page:
             merged, language = merge_bilibili_pages(selected, subtitle_by_page, {})
             return BiliSubtitleOutcome(
@@ -846,7 +867,9 @@ class VideoProcessor:
         def _download() -> Path:
             ydl_error: Exception = RuntimeError("yt-dlp completed without producing an audio file")
             try:
-                extra: dict[str, Any] = {}
+                extra: dict[str, Any] = {
+                    "concurrent_fragment_downloads": 4,
+                }
                 if should_abort is not None:
                     extra["progress_hooks"] = [_abort_hook]
                 with self._ydl(
@@ -885,7 +908,9 @@ class VideoProcessor:
             media_url = info.get("_douyin_video_url") or info.get("_douyin_audio_url")
             if not media_url:
                 raise RuntimeError(f"抖音未返回可下载媒体地址（{ydl_error!s}）")
-            return self._download_direct_media(media_url, task_dir / "audio.mp4", url, cookie)
+            return self._download_direct_media(
+                media_url, task_dir / f"{media_name}.mp4", url, cookie, should_abort=should_abort
+            )
 
         def _reuse_or_download() -> Path:
             from . import audio_cache
@@ -968,6 +993,7 @@ class VideoProcessor:
                     "retries": 2,
                     "fragment_retries": 2,
                     "extractor_retries": 2,
+                    "concurrent_fragment_downloads": 4,
                     "progress_hooks": [_abort_hook],
                 }
                 with self._ydl(
@@ -1207,27 +1233,23 @@ class VideoProcessor:
         except ImportError:
             return None
         try:
-            container = av.open(str(source))
-            stream = next((s for s in container.streams if s.type == "audio"), None)
-            if stream is None:
-                container.close()
-                return None
-            container.seek(0)
-            output = av.open(str(target), "w")
-            output_stream = output.add_stream("aac", rate=16000)
-            resampler = av.AudioResampler(format="fltp", layout="mono", rate=16000)
-            try:
-                for frame in container.decode(stream):
-                    for resampled in resampler.resample(frame):
-                        for packet in output_stream.encode(resampled):
-                            output.mux(packet)
-                for packet in output_stream.encode(None):
-                    output.mux(packet)
-            finally:
-                output.close()
-                container.close()
+            with av.open(str(source)) as container:
+                stream = next((s for s in container.streams if s.type == "audio"), None)
+                if stream is None:
+                    return None
+                container.seek(0)
+                with av.open(str(target), "w") as output:
+                    output_stream = output.add_stream("aac", rate=16000)
+                    resampler = av.AudioResampler(format="fltp", layout="mono", rate=16000)
+                    for frame in container.decode(stream):
+                        for resampled in resampler.resample(frame):
+                            for packet in output_stream.encode(resampled):
+                                output.mux(packet)
+                    for packet in output_stream.encode(None):
+                        output.mux(packet)
             if target.is_file() and target.stat().st_size > 0:
                 return target
+            target.unlink(missing_ok=True)
             return None
         except Exception:
             target.unlink(missing_ok=True)
@@ -1271,24 +1293,42 @@ class VideoProcessor:
         frames_dir = self._task_dir(task_id) / FRAMES_DIR_NAME
         frames_dir.mkdir(exist_ok=True)
         paths = {}
+        targets = sorted({timestamp for timestamp in timestamps if math.isfinite(timestamp) and timestamp >= 0})
+        if not targets:
+            return paths
+        from .screenshot_files import save_frame
+        forward_window = 10.0
         with av.open(str(video_path)) as container:
             if not container.streams.video:
                 return paths
-            for timestamp in sorted(set(timestamps)):
+            try:
+                container.streams.video[0].thread_type = "AUTO"
+            except Exception:
+                pass
+            idx = 0
+            while idx < len(targets):
                 if should_abort is not None and should_abort():
                     raise asyncio.CancelledError("任务已取消")
-                if not math.isfinite(timestamp) or timestamp < 0:
-                    continue
-                container.seek(int(timestamp * av.time_base), backward=True)
+                container.seek(int(targets[idx] * av.time_base), backward=True)
+                need_seek = False
                 for frame in container.decode(video=0):
                     if should_abort is not None and should_abort():
                         raise asyncio.CancelledError("任务已取消")
                     # Seek lands at an earlier keyframe; decode up to the chosen time.
-                    if frame.time is None or frame.time < timestamp:
+                    if frame.time is None or frame.time < targets[idx]:
                         continue
-                    from .screenshot_files import save_frame
-                    path = save_frame(frame.to_image(), frames_dir, timestamp, task_id=task_id, quality=85)
-                    paths[timestamp] = path
+                    image = frame.to_image()
+                    while idx < len(targets) and frame.time >= targets[idx]:
+                        stamp = targets[idx]
+                        paths[stamp] = save_frame(image, frames_dir, stamp, task_id=task_id, quality=85)
+                        idx += 1
+                    if idx >= len(targets):
+                        break
+                    # Keep decoding forward for close candidate timestamps instead of re-seeking the same GOP.
+                    if targets[idx] - frame.time > forward_window:
+                        need_seek = True
+                        break
+                if not need_seek:
                     break
         return paths
 
@@ -1330,22 +1370,41 @@ class VideoProcessor:
         frames_dir = self._task_dir(task_id) / FRAMES_DIR_NAME
         frames_dir.mkdir(exist_ok=True)
         paths: list[Path] = []
+        from .screenshot_files import save_frame
         with av.open(str(video_path)) as container:
             if not container.streams.video:
                 return []
+            try:
+                container.streams.video[0].thread_type = "AUTO"
+            except Exception:
+                pass
             duration = (container.duration or 0) / av.time_base
             if duration <= 0:
                 return []
-            for timestamp in range(0, int(duration) + 1, interval):
-                if should_abort is not None and should_abort():
-                    raise asyncio.CancelledError("任务已取消")
-                container.seek(int(timestamp * av.time_base), backward=True)
-                frame = next(container.decode(video=0), None)
-                if frame is None:
-                    continue
-                from .screenshot_files import save_frame
-                path = save_frame(frame.to_image(), frames_dir, timestamp, task_id=task_id, kind='frame', quality=82)
-                paths.append(path)
+            targets = list(range(0, int(duration) + 1, interval))
+            if interval <= 10 and targets:
+                idx = 0
+                for frame in container.decode(video=0):
+                    if should_abort is not None and should_abort():
+                        raise asyncio.CancelledError("任务已取消")
+                    if frame.time is None or frame.time < targets[idx]:
+                        continue
+                    image = frame.to_image()
+                    while idx < len(targets) and frame.time >= targets[idx]:
+                        paths.append(save_frame(image, frames_dir, targets[idx], task_id=task_id, kind='frame', quality=82))
+                        idx += 1
+                    if idx >= len(targets):
+                        break
+            else:
+                for timestamp in targets:
+                    if should_abort is not None and should_abort():
+                        raise asyncio.CancelledError("任务已取消")
+                    container.seek(int(timestamp * av.time_base), backward=True)
+                    frame = next(container.decode(video=0), None)
+                    if frame is None:
+                        continue
+                    path = save_frame(frame.to_image(), frames_dir, timestamp, task_id=task_id, kind='frame', quality=82)
+                    paths.append(path)
         return paths
 
     async def cleanup(self, task_id: str) -> None:

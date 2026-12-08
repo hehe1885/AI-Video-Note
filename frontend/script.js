@@ -14,13 +14,12 @@ const API_BASE = '/api';
 async function loadVideoCodecCapabilities(refresh=false) {
     const select=byId('videoEncoding'), status=byId('videoCodecStatus'), retry=byId('videoCodecRetry');
     if (!select || !status) return;
-    const tr=text=>window.AIVideoNoteI18n?.translate(text)||text;
     const preferred=select.value==='size' || prefs.global.video_encoding==='size';
     select.disabled=true;
     select.options[1].disabled=true;
     select.value='compatibility';
     window.videoCodecAvailable=false;
-    status.textContent=tr('正在检测 HEVC 硬件编解码能力…');
+    status.textContent='正在检测 HEVC 硬件编解码能力…';
     if(retry) retry.disabled=true;
     try {
         const response=await fetchWithTimeout(`${API_BASE}/video-codecs?refresh=${refresh}`,{cache:'no-store'},35000);
@@ -30,9 +29,9 @@ async function loadVideoCodecCapabilities(refresh=false) {
         if(data.available && preferred) select.value='size';
         const hardware=data.available?'HEVC 硬件编解码可用。':'未验证到可用的 HEVC 硬件编解码，可能是硬件不支持或驱动不可用；体积优先已禁用。';
         const extension=data.hevc_extension===true?'已安装 HEVC 扩展。':data.hevc_extension===false?'未安装 HEVC 扩展；Windows 自带播放器可能无法播放 H.265，可安装 HEVC Video Extensions。软件截图使用内置解码器，不依赖该扩展。':'无法确认 HEVC 扩展是否安装；软件截图不依赖该扩展。';
-        status.textContent=tr(hardware)+' '+tr(extension);
+        status.textContent=hardware+' '+extension;
     } catch(error) {
-        status.textContent=tr('编码能力检测失败，体积优先已禁用；可点击重新检测。');
+        status.textContent='编码能力检测失败，体积优先已禁用；可点击重新检测。';
     } finally {
         select.disabled=false;
         if(retry) retry.disabled=false;
@@ -185,6 +184,8 @@ let persistJob = null;
 
 document.addEventListener('DOMContentLoaded', async () => {
     window.__aiVideoNoteReady = false;
+    // Capture base Chinese Whisper labels synchronously before i18n's setTimeout(0) translates options.
+    safeStep(snapshotWhisperLabels, '缓存模型标签');
     await loadWorkspacePreferences();
     // 每一步单独容错：即使浏览器里残留旧版缓存的 HTML（元素缺失），
     // 也只影响对应功能，不会让整页按钮全部失效。
@@ -204,6 +205,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     // 启动自检更新：晚几秒再发，别跟首屏请求抢路；失败静默，托盘里有手动入口
     window.setTimeout(runStartupUpdateCheck, 2500);
     window.__aiVideoNoteReady = true;
+    document.querySelectorAll('.script-failure-banner').forEach((banner) => banner.remove());
     window.dispatchEvent(new Event('preferences-ready'));
 });
 
@@ -599,6 +601,7 @@ function scheduleBackgroundTaskSync(delay = BACKGROUND_TASK_SYNC_MS) {
         syncActiveTasks();
     }, delay);
 }
+window.scheduleBackgroundTaskSync = scheduleBackgroundTaskSync;
 
 function syncDocumentTitle() {
     if (typeof document === 'undefined') return;
@@ -753,10 +756,16 @@ function reconcileActiveTasksFromHistory(tasks, options = {}) {
 async function syncActiveTasks() {
     if (backgroundTaskSyncBusy) return;
     backgroundTaskSyncBusy = true;
+    let staleResync = false;
+    const startEpoch = typeof activeTasksMutationEpoch !== 'undefined' ? activeTasksMutationEpoch : 0;
     try {
-        const response = await fetch(`${API_BASE}/tasks?status=active&limit=20`, {cache: 'no-store'});
+        const response = await fetchWithTimeout(`${API_BASE}/tasks?status=active&limit=20`, {cache: 'no-store'}, 15000);
         const data = await readResponse(response, '同步运行中任务失败');
         if (data.max_concurrent_tasks !== undefined) setMaxConcurrentTasks(data.max_concurrent_tasks);
+        if (typeof activeTasksMutationEpoch !== 'undefined' && activeTasksMutationEpoch !== startEpoch) {
+            staleResync = true;
+            return;
+        }
         const syncedNow = Date.now() / 1000;
         const activeRows = (Array.isArray(data.tasks) ? data.tasks : []).map(task => ({...task, _syncedAt: syncedNow}));
         const activeById = new Map(activeRows.map(item => [item.task_id, item]));
@@ -809,7 +818,7 @@ async function syncActiveTasks() {
             let latest = historyItems.find(item => item.task_id === finished.task_id);
             if (!latest) {
                 try {
-                    const detailResp = await fetch(`${API_BASE}/task/${encodeURIComponent(finished.task_id)}`, {cache: 'no-store'});
+                    const detailResp = await fetchWithTimeout(`${API_BASE}/task/${encodeURIComponent(finished.task_id)}`, {cache: 'no-store'}, 10000);
                     if (detailResp?.ok) latest = await detailResp.json();
                 } catch { /* ignore fallback lookup failure */ }
             }
@@ -824,7 +833,9 @@ async function syncActiveTasks() {
         backgroundTaskSyncErrors += 1;
     } finally {
         backgroundTaskSyncBusy = false;
-        if (hasAnyActiveTask() && backgroundTaskSyncErrors < MAX_BACKGROUND_SYNC_ERRORS) {
+        if (staleResync) {
+            scheduleBackgroundTaskSync(300);
+        } else if (hasAnyActiveTask() && backgroundTaskSyncErrors < MAX_BACKGROUND_SYNC_ERRORS) {
             scheduleBackgroundTaskSync();
         } else {
             stopBackgroundTaskSync();
@@ -959,10 +970,10 @@ function renderRecentTasks(tasks) {
             // 标签放最前：长标题被省略号截断时，仍能看出这是一条字幕稿
             const kind = document.createElement('span');
             kind.className = 'recent-task-kind';
-            kind.textContent = '转录';
+            kind.textContent = window.AIVideoNoteI18n?.translate?.('转录') || '转录';
             title.append(kind);
         }
-        title.append(task.title || '未命名任务');
+        title.append(task.title || window.AIVideoNoteI18n?.translate?.('未命名任务') || '未命名任务');
         const meta = document.createElement('span');
         meta.textContent = recentTaskMetaText(task, recentTasksSyncedAt);
         const status = document.createElement('em');
@@ -1146,6 +1157,9 @@ async function openRecentTask(taskId) {
                 byId('sourceType').value = /\.(mp3|m4a|wav|flac|aac|ogg|opus|wma)$/i.test(task.uploaded_filename || '') ? 'audio' : 'local';
             }
             toggleSourceType();
+            toggleScreenshotSettings();
+            updateObsidianSettings();
+            toggleImageLayout();
         }
         updateProgress(task.progress || 0);
         updateStep(task.step || 0);
@@ -1207,7 +1221,7 @@ function showStoppedTask(task) {
     byId('networkState').textContent = '历史任务';
     if (typeof atConcurrentTaskLimit === 'function' && atConcurrentTaskLimit()) {
         resetSubmitLabel();
-    } else {
+    } else if (!isSubmitting) {
         setSubmitButton(false, '继续生成');
     }
 }
@@ -1303,7 +1317,9 @@ function updateGenerationSettings() {
     const group = byId('agentExecutionSettings');
     if (group) group.hidden = !agent;
     const executionHint = byId('agentExecutionHint');
-    if (executionHint) executionHint.textContent = window.AIVideoNoteI18n?.translate(byId('agentExecution')?.value === 'auto' ? '在网页选择参数、提交素材并下载笔记，软件自动调用 agent 客户端。使用前需启动所选客户端并完成登录，可以挂在后台；无需在 agent 中对话，也无需连接 MCP。' : '在 Agent 聊天中发送视频链接；接入方法见下方「Agent 聊天接入」。') || (byId('agentExecution')?.value === 'auto' ? '在网页选择参数、提交素材并下载笔记，软件自动调用 agent 客户端。使用前需启动所选客户端并完成登录，可以挂在后台；无需在 agent 中对话，也无需连接 MCP。' : '在 Agent 聊天中发送视频链接；接入方法见下方「Agent 聊天接入」。');
+    if (executionHint) executionHint.textContent = byId('agentExecution')?.value === 'auto'
+        ? '在网页选择参数、提交素材并下载笔记，软件自动调用 agent 客户端。使用前需启动所选客户端并完成登录，可以挂在后台；无需在 agent 中对话，也无需连接 MCP。'
+        : '在 Agent 聊天中发送视频链接；接入方法见下方「Agent 聊天接入」。';
     const cli = byId('agentCliSettings');
     if (cli) cli.hidden = byId('agentExecution')?.value !== 'auto';
     const custom = byId('agentCommandField');
@@ -1333,7 +1349,10 @@ function applyOutputMode() {
         // Preserve natural text height while its wrapper opens and closes.
         const hintRegion = byId('transcriptModeHintRegion');
         if (hintRegion) hintRegion.inert = !transcript;
-        hint.textContent = '仅转录字幕：识别后会调用 AI 校对，模型与接入方式可在左侧「AI接入设置」配置。有修改建议时等待确认，再导出带时间轴的字幕。';
+        const reviewEnabled = isTranscriptReviewEnabledFor('transcript');
+        hint.textContent = reviewEnabled
+            ? '仅转录字幕：识别后会调用 AI 校对，模型与接入方式可在左侧「AI接入设置」配置。有修改建议时等待确认，再导出带时间轴的字幕。'
+            : '仅转录字幕：已关闭字幕模式 AI 核对，识别完成后将直接导出带时间轴的字幕，无需调用模型或填写 API Key。';
     }
     toggleImageLayout();
     toggleScreenshotSettings();
@@ -1440,6 +1459,8 @@ function revealBiliCredentials() {
     updateBiliHint(true);
     const section = byId('credentialsSection');
     section.open = true;
+    const manual = section.querySelector('.credential-manual');
+    if (manual) manual.open = true;
     section.scrollIntoView({ behavior: window.AIVideoNoteMotion?.scrollBehavior() || 'smooth', block: 'nearest' });
     byId('sessdata').focus();
 }
@@ -1466,6 +1487,8 @@ function scheduleBiliPagesPreview() {
 }
 
 async function loadBiliPagesPanel() {
+    window.clearTimeout(biliPagesDebounce);
+    biliPagesDebounce = null;
     const notLocal = !isLocalSource();
     const normalized = notLocal ? normalizeVideoInput(byId('videoUrl').value) : null;
     if (!normalized || !isBilibiliUrl(normalized)) {
@@ -1477,6 +1500,7 @@ async function loadBiliPagesPanel() {
         const token = ++biliPagesToken;
         const payload = await fetchBiliPages(normalized);
         if (token !== biliPagesToken) return;
+        if (isLocalSource() || normalizeVideoInput(byId('videoUrl').value) !== normalized) return;
         if (!payload) {
             hideBiliPagesPanel();
             return;
@@ -1558,6 +1582,9 @@ function renderBiliPagesPanel(url, payload) {
 }
 
 function hideBiliPagesPanel() {
+    window.clearTimeout(biliPagesDebounce);
+    biliPagesDebounce = null;
+    biliPagesToken += 1;
     const panel = byId('biliPagesPanel');
     if (panel) panel.hidden = true;
     biliPagesCurrent = null;
@@ -1744,9 +1771,15 @@ async function pollBiliLogin() {
         if (data.state === 'ready' && data.cookies) {
             stopBiliLoginPolling();
             fillBiliCredentials(data.cookies);
-            await saveBiliLogin();
-            await cancelBiliLogin();
-            await refreshBiliSavedLogin();
+            try {
+                await saveBiliLogin();
+                await cancelBiliLogin();
+                await refreshBiliSavedLogin();
+            } catch (saveError) {
+                const msg = saveError?.message || '保存登录状态失败';
+                byId('biliLoginStatus').textContent = msg;
+                showToast(msg, 'error');
+            }
         } else if (['failed', 'timeout'].includes(data.state)) {
             stopBiliLoginPolling();
             byId('biliLoginStatus').textContent = data.message || '导入失败';
@@ -2261,6 +2294,18 @@ function selectedProcessingMode() {
     return value === 'reuse' ? 'reuse' : 'restart';
 }
 
+function selectedTranscriptReviewMode() {
+    const value = byId('transcriptReviewMode')?.value;
+    return ['none', 'note', 'transcript', 'both'].includes(value) ? value : 'both';
+}
+
+function isTranscriptReviewEnabledFor(outputMode = selectedOutputMode()) {
+    const mode = selectedTranscriptReviewMode();
+    if (mode === 'none') return false;
+    if (mode === 'both') return true;
+    return mode === outputMode;
+}
+
 function findDuplicateRunningTask(request, resumeTaskId, restartSourceId) {
     if (resumeTaskId || restartSourceId || typeof activeTasksMap === 'undefined') return null;
     const isActiveSlot = status => (typeof isRunningSlotStatus === 'function'
@@ -2478,7 +2523,7 @@ async function startSummary(options = {}) {
         if (isSubmitting) {
             setSubmitting(false, '开始生成');
             if (byId('restartBtn')) {
-                byId('restartBtn').disabled = typeof hasAnyActiveTask === 'function' ? hasAnyActiveTask() : isTaskActive;
+                byId('restartBtn').disabled = typeof atConcurrentTaskLimit === 'function' ? atConcurrentTaskLimit() : isTaskActive;
             }
             resetSubmitLabel();
         }
@@ -2503,8 +2548,9 @@ function validateAndBuildRequestBase(resumeTaskId = null) {
         if (!Number.isInteger(interval) || interval < 1 || interval > 86400) return validationError('截图间隔请输入 1～86400 之间的整数秒数');
     }
 
-    // Both output modes use the selected AI channel for subtitle proofreading.
-    if (!isAgentMode()) {
+    // Skip AI channel validation when transcript-only mode has AI subtitle proofreading disabled.
+    const needsAiChannel = !transcriptOnly || isTranscriptReviewEnabledFor('transcript');
+    if (needsAiChannel && !isAgentMode()) {
         if (!modelConfig) return validationError('请选择有效的模型档案');
         if (!modelConfig.model) return validationError('请输入模型 ID');
         if (!modelConfig.baseUrl) return validationError('请输入 API Base URL');
@@ -2565,7 +2611,8 @@ function buildSummarizeConfig(
         whisper_model: byId('whisperModel').value,
         use_gpu: byId('useGpu').checked,
         gpu_backend: selectedGpuBackend(),
-        processing_mode: forceRestart ? 'restart' : 'reuse'
+        processing_mode: forceRestart ? 'restart' : 'reuse',
+        transcript_review_mode: selectedTranscriptReviewMode()
     };
     // 分 P 面板可见时显式下发勾选页码（全选也下发：显式指定优先于 URL ?p=N 规则）
     if (videoUrl && biliPagesPanelVisible()) {
@@ -2577,7 +2624,9 @@ function buildSummarizeConfig(
         config.output = 'transcript';
         config.generation_mode = isAgentMode() ? 'agent' : 'api';
         config.note_language = byId('noteLanguage').value || 'zh-CN';
-        if (isAgentMode()) {
+        if (!isTranscriptReviewEnabledFor('transcript')) {
+            config.llm_config = {};
+        } else if (isAgentMode()) {
             Object.assign(config, agentExecutionConfig());
             config.llm_config = {};
         } else {
@@ -2989,6 +3038,7 @@ function connectBrowserSession() {
 }
 window.addEventListener('pageshow', connectBrowserSession);
 window.addEventListener('pagehide', () => {
+    if (typeof flushPendingPrefs === 'function') flushPendingPrefs({ keepalive: true });
     browserSessionLeaving = true;
     if (browserSessionSocket) browserSessionSocket.close();
 });
@@ -3003,8 +3053,7 @@ async function controlModelDownload(action) {
         const response = await fetch(`${API_BASE}/model-download${action === 'pause' ? '/pause' : ''}`, {
             method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)
         });
-        const data = await response.json();
-        if (!response.ok) throw new Error(data.detail || '下载操作失败');
+        await readResponse(response, '下载操作失败');
         await pollModelDownload();
     } catch (error) { byId('modelDownloadProgress').textContent = error.message; }
 }
@@ -3012,7 +3061,10 @@ async function pollModelDownload() {
     clearTimeout(downloadPollTimer);
     try {
         const response = await fetch(`${API_BASE}/model-download`,{cache:'no-store'});
-        if (!response.ok) return;
+        if (!response.ok) {
+            downloadPollTimer = setTimeout(pollModelDownload, 5000);
+            return;
+        }
         const previous = modelDownloadJob.status;
         modelDownloadJob = await response.json();
         const job = modelDownloadJob;
@@ -3033,8 +3085,7 @@ async function checkProjectEnvironment() {
     clearTimeout(environmentPollTimer);
     try {
         const response = await fetch(`${API_BASE}/environment`,{cache:'no-store'});
-        const data = await response.json();
-        if (!response.ok) throw new Error(data.detail || '环境检查失败');
+        const data = await readResponse(response, '环境检查失败');
         const running = data.repair.status === 'running';
         byId('repairEnvironmentBtn').disabled = running || !data.can_repair;
         const lines = data.checks.map(item => `${item.ok ? '✓' : '✗'} ${item.name}：${item.detail}`);
@@ -3050,8 +3101,7 @@ async function repairProjectEnvironment() {
     byId('repairEnvironmentBtn').disabled = true;
     try {
         const response = await fetch(`${API_BASE}/environment/repair`,{method:'POST'});
-        const data = await response.json();
-        if (!response.ok) throw new Error(data.detail || '无法开始修复');
+        await readResponse(response, '无法开始修复');
         await checkProjectEnvironment();
     } catch (error) {
         byId('environmentResult').textContent = error.message;
@@ -3070,15 +3120,16 @@ function showAgentWaiting(task = {}) {
     byId('taskAdvisory').hidden = !(task.advisory || task.screenshot_warning);
     const waitingMessage = byId('agentWaitingMessage');
     if (waitingMessage) {
-        const message = task.agent_auto_running ? 'agent 正在后台自动处理，完成后会显示笔记和下载按钮，无需复制任务包或手动导入。' : '材料已准备好，请在已连接 MCP 的 agent 中说“处理待生成笔记”，结果会自动回到网页。';
-        waitingMessage.textContent = window.AIVideoNoteI18n?.translate(message) || message;
+        waitingMessage.textContent = task.agent_auto_running
+            ? 'agent 正在后台自动处理，完成后会显示笔记和下载按钮，无需复制任务包或手动导入。'
+            : '材料已准备好，请在已连接 MCP 的 agent 中说“处理待生成笔记”，结果会自动回到网页。';
     }
     byId('cancelTaskBtn').hidden = false;
     byId('cancelTaskBtn').disabled = false;
     setTaskState('awaiting_agent', task.agent_auto_running ? 'agent 正在自动生成' : '等待 agent 生成');
     if (byId('agentAutoRetryBtn')) byId('agentAutoRetryBtn').disabled = Boolean(task.agent_auto_running);
     byId('networkState').textContent = '材料已准备好';
-    if (!(typeof atConcurrentTaskLimit === 'function' && atConcurrentTaskLimit())) setSubmitButton(false, '提交新任务');
+    if (!isSubmitting && !(typeof atConcurrentTaskLimit === 'function' && atConcurrentTaskLimit())) setSubmitButton(false, '提交新任务');
 }
 async function copyAgentPacket() {
     const taskId = currentTaskId;
@@ -3118,8 +3169,8 @@ window.syncNativeLanguage = async function(language) {
     }
 };
 
-function agentExecutionConfig() {
-    const execution = byId('agentExecution')?.value || 'manual';
+function agentExecutionConfig(options = {}) {
+    const execution = options.forceAuto ? 'auto' : (byId('agentExecution')?.value || 'manual');
     const provider = byId('agentProvider')?.value || 'codex';
     if (execution === 'auto' && ((byId('agentModel')?.value === '__custom__' && !selectedAgentModel()) || !/^(?:[A-Za-z0-9][A-Za-z0-9._:/\[\]-]{0,127})?$/.test(selectedAgentModel()))) throw new Error('请填写有效的模型 ID');
     let command = [];
@@ -3151,7 +3202,7 @@ async function retryAgentAuto() {
     const taskId = currentTaskId;
     byId('agentAutoRetryBtn').disabled = true;
     try {
-        const config = agentExecutionConfig();
+        const config = agentExecutionConfig({ forceAuto: true });
         const response = await fetch(`${API_BASE}/agent/jobs/${encodeURIComponent(taskId)}/auto`, {
             method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(config)
         });
@@ -3246,7 +3297,9 @@ function renderAgentModelOptions(model = '', effort = 'default') {
     if (byId('agentCustomModel')) byId('agentCustomModel').value = model;
     updateAgentModelFields(effort);
     const hint = byId('agentModelHint');
-    if (hint) hint.textContent = window.AIVideoNoteI18n?.translate(catalog.length ? '已读取本机模型名称；列表不代表账号权限，实际可用性由客户端确认。' : '未读取到模型列表，可手动填写模型 ID，或使用客户端默认模型。') || (catalog.length ? '已读取本机模型名称；列表不代表账号权限，实际可用性由客户端确认。' : '未读取到模型列表，可手动填写模型 ID，或使用客户端默认模型。');
+    if (hint) hint.textContent = catalog.length
+        ? '已读取本机模型名称；列表不代表账号权限，实际可用性由客户端确认。'
+        : '未读取到模型列表，可手动填写模型 ID，或使用客户端默认模型。';
 }
 function updateAgentModelFields(effort = byId('agentReasoningEffort')?.value || 'default') {
     const field = byId('agentCustomModelField');
@@ -3259,9 +3312,10 @@ function updateAgentModelFields(effort = byId('agentReasoningEffort')?.value || 
     select.value = allowed.includes(effort) ? effort : 'default';
 }
 function showAgentRunSummary(task) {
-    const tr = text => window.AIVideoNoteI18n?.translate(text) || text;
     byId('agentResultPanel').hidden = false;
-    byId('agentWaitingMessage').textContent = tr(task.status === 'completed' ? 'agent 处理已完成，笔记和下载文件已就绪。' : 'agent 本次处理已停止，可查看运行记录。');
+    byId('agentWaitingMessage').textContent = task.status === 'completed'
+        ? 'agent 处理已完成，笔记和下载文件已就绪。'
+        : 'agent 本次处理已停止，可查看运行记录。';
     if (byId('agentAutomaticActions')) byId('agentAutomaticActions').hidden = true;
     if (byId('agentManualFallback')) byId('agentManualFallback').hidden = true;
 }
@@ -3271,14 +3325,16 @@ function renderAgentRunInfo(runtime) {
     if (!panel) return;
     panel.hidden = !runtime;
     if (!runtime) { panel.textContent = ''; return; }
-    const tr = text => window.AIVideoNoteI18n?.translate(text) || text;
     const unknown = ['starting','running'].includes(runtime.state) ? '等待客户端报告' : '未报告';
-    const requestedEffort = runtime.requested_reasoning_effort === 'default' ? tr('客户端默认') : runtime.requested_reasoning_effort || tr('客户端默认');
-    const reportedEffort = runtime.reported_reasoning_effort === 'none' ? tr('none（未启用额外推理）') : runtime.reported_reasoning_effort || tr(unknown);
-    const effort = value => runtime.provider === 'Codex' ? `<span class="agent-effort-inline">${escapeHtml(tr('推理强度'))}：${escapeHtml(value)}</span>` : '';
-    panel.innerHTML = `<strong>${escapeHtml(tr('agent 后台处理'))}</strong><dl class="agent-model-details">`
-        + `<div><dt>${escapeHtml(tr('请求模型'))}</dt><dd>${escapeHtml(runtime.requested_model || tr('客户端默认'))}${effort(requestedEffort)}</dd></div>`
-        + `<div><dt>${escapeHtml(tr('客户端报告模型'))}</dt><dd>${escapeHtml(runtime.reported_model || tr(unknown))}${effort(reportedEffort)}</dd></div></dl>`
-        + `<small class="agent-current-stage">${escapeHtml(runtime.provider || 'Agent')} · ${escapeHtml(tr(runtime.stage || '笔记生成'))}</small>`;
+    const requestedEffort = runtime.requested_reasoning_effort === 'default' || !runtime.requested_reasoning_effort ? '客户端默认' : runtime.requested_reasoning_effort;
+    const reportedEffort = runtime.reported_reasoning_effort === 'none' ? 'none（未启用额外推理）' : runtime.reported_reasoning_effort || unknown;
+    const effort = (value, raw) => runtime.provider === 'Codex'
+        ? `<span class="agent-effort-inline"><span>推理强度</span>：<span${raw ? ' data-no-i18n' : ''}>${escapeHtml(value)}</span></span>` : '';
+    const requestedModel = runtime.requested_model ? `<span data-no-i18n>${escapeHtml(runtime.requested_model)}</span>` : '<span>客户端默认</span>';
+    const reportedModel = runtime.reported_model ? `<span data-no-i18n>${escapeHtml(runtime.reported_model)}</span>` : `<span>${escapeHtml(unknown)}</span>`;
+    panel.innerHTML = `<strong>agent 后台处理</strong><dl class="agent-model-details">`
+        + `<div><dt>请求模型</dt><dd>${requestedModel}${effort(requestedEffort, Boolean(runtime.requested_reasoning_effort && runtime.requested_reasoning_effort !== 'default'))}</dd></div>`
+        + `<div><dt>客户端报告模型</dt><dd>${reportedModel}${effort(reportedEffort, Boolean(runtime.reported_reasoning_effort && runtime.reported_reasoning_effort !== 'none'))}</dd></div></dl>`
+        + `<small class="agent-current-stage"><span data-no-i18n>${escapeHtml(runtime.provider || 'Agent')}</span> · <span>${escapeHtml(runtime.stage || '笔记生成')}</span></small>`;
 
 }

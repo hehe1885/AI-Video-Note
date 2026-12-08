@@ -67,15 +67,20 @@ def build_instructions(settings, phase='note', note_suffix=''):
     return result
 
 
-def build_agent_prompt(settings, audio_only=False, manual_review=True):
+def build_agent_prompt(settings, audio_only=False, manual_review=True, transcript_review=None):
     from .note_options import resolve_commentary_position, commentary_prompt
     from .ai_screenshots import DENSITY_GUIDANCE
     from .prompt_language import DENSITIES
+    from .transcript_review import review_enabled_for
     english = settings.get('note_language') == 'en'
     result = build_instructions(settings)
     position = resolve_commentary_position(settings.get('ai_commentary_position'), settings.get('ai_commentary', False), settings.get('summary_style', 'faithful'))
     result += commentary_prompt(position, settings.get('note_language', 'zh-CN'))
-    if manual_review:
+    require_transcript_review = (
+        manual_review and review_enabled_for(settings.get('transcript_review_mode', 'both'), settings.get('output', 'note'))
+        if transcript_review is None else (manual_review and bool(transcript_review))
+    )
+    if require_transcript_review:
         result += ('\nBefore writing, proofread all transcript segments and call report_agent_transcript_issues even if issues is empty. Each correction needs source segment_index, exact quote, replacement (only that quote or null), reason and confidence (0 to 1 self-assessment or null, not measured accuracy). Correct only contextually clear errors; flag uncertain names, numbers and commands without guessing. If any issues are pending, stop and wait for human confirmation in the web interface, then reload all material. Never insert transcription uncertainty labels in the notes. User-confirmed text must be preserved.' if english else '\n成稿前必须校对全部字幕并调用 report_agent_transcript_issues，无修改也提交空列表。每项包含原文 segment_index、逐字 quote、replacement（仅替换quote或null）、reason、confidence（0到1的模型自评或null，非实测准确率）。修正上下文明确的错字与术语；不确定的专名、数值和命令不猜改；有待确认项时停止生成，等待用户在网页确认后重新读取全部材料。用户确认的文字不能猜测改写，不能在笔记中直接写存疑标记。')
     result += ('\nReturn the note body for the application to export; do not modify local files.' if english else
                '\n回传笔记正文供程序导出，不自行修改本地文件。')

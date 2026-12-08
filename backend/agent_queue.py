@@ -142,7 +142,8 @@ async def prepare(task_id, request, title, info, segments, video_path=None, sour
     m = app()
     task = m.tasks[task_id]
     settings = request.model_dump(exclude={"llm_config", "bilibili_cookie", "douyin_cookie"})
-    audio = Path(task.get("uploaded_filename") or "").suffix.lower() in {".mp3", ".m4a", ".wav", ".flac", ".aac", ".ogg", ".opus", ".wma"}
+    media_ref = str(video_path) if video_path else (task.get("uploaded_filename") or "")
+    audio = Path(media_ref).suffix.lower() in {".mp3", ".m4a", ".wav", ".flac", ".aac", ".ogg", ".opus", ".wma"}
     wants_images = request.output != 'transcript' and not audio and (request.timed_screenshots or (request.screenshot_density or ("medium" if request.include_screenshots else "none")) != "none")
     sources = []
     bili_timeline = [] if info.get('bili_pages') else None
@@ -163,14 +164,18 @@ async def prepare(task_id, request, title, info, segments, video_path=None, sour
             sources = []
             task["screenshot_warning"] = "视频下载失败，agent 将生成文字笔记；可稍后使用本地视频重试。"
     m.raise_if_cancel_requested(task)
-    data = {"settings": settings, "title": title, "source_url": source_url, "info": {key: info.get(key) for key in ("duration", "owner", "source", "published_at")}, "video_path": str(video_path) if video_path else None, "screenshots": [], "audio_only": audio}
+    data = {"settings": settings, "title": title, "source_url": source_url, "info": {key: info.get(key) for key in ("duration", "owner", "source", "published_at", "upload_date", "timestamp", "view_count", "like_count", "bili_pages", "bili_total_pages")}, "video_path": str(video_path) if video_path else None, "screenshots": [], "audio_only": audio}
     if sources:
         data['screenshot_sources'] = sources
     if wants_images:
         data["screenshots"] = reuse_agent_screenshots(task_id, settings, source_url, bili_timeline)
         if data["screenshots"]:
             task["logs"].append(f"已复用 {len(data['screenshots'])} 张已有截图，新任务导出时使用独立副本")
-    data['requires_transcript_review'] = True
+    from .transcript_review import review_enabled_for
+    data['requires_transcript_review'] = review_enabled_for(
+        getattr(request, 'transcript_review_mode', 'both'),
+        request.output,
+    )
     write_job(task_id, data)
     if sources and request.timed_screenshots and not data["screenshots"]:
         times = [point.time for point in m.interval_screenshots(segments, info.get("duration"), request.screenshot_interval)]
@@ -236,7 +241,11 @@ async def get_packet(task_id: str, offset: int = 0, limit: int = 100):
     segments = transcript.get("segments", [])
     settings = data["settings"]
     from .prompt_rules import build_agent_prompt
-    prompt = build_agent_prompt(settings, data.get("audio_only", False))
+    prompt = build_agent_prompt(
+        settings,
+        data.get("audio_only", False),
+        transcript_review=bool(data.get("requires_transcript_review", True)),
+    )
     if settings.get('output') == 'transcript':
         prompt = '此任务只输出字幕，不生成笔记。请先校对全部分段，通过转写疑点接口上报 issues（无修改也须上报空列表）。每项包含 segment_index、逐字原文 quote、replacement（仅替换quote或null）、reason、confidence（0到1的模型自评或null）。有建议时等待用户确认，不要猜测不确定的专名、数值和命令，不提交笔记正文。'
     if app().tasks[task_id].get('_transcript_ai_requested'):
@@ -274,11 +283,11 @@ async def report_transcript_issues(task_id: str, body: TranscriptIssues):
     if old.get('status') == 'pending':
         if m.tasks[task_id].pop('_transcript_ai_requested', False):
             by_id = {item['id']: item for item in items}
-            for previous in old['items']:
+            for previous in old.get('items', []):
                 by_id.setdefault(previous['id'], {**previous, 'suggestion': None, 'confidence': None})
             old.update(items=list(by_id.values()), revision=uuid.uuid4().hex, manual_check=False)
             write_review(m.task_directory(task_id), old)
-            m.tasks[task_id]['transcript_review'].update(revision=old['revision'], count=len(old['items']), manual_check=False)
+            m.tasks[task_id]['transcript_review'] = {'status': 'pending', 'revision': old['revision'], 'count': len(old['items']), 'manual_check': False}
             m.persist_task_runtime(task_id)
         return {'waiting_for_user': True, 'web_path': '/?task=' + task_id}
     if old.get('status') == 'confirmed' and old.get('confirmed_hash') == source_hash(transcript['segments']):
@@ -354,7 +363,12 @@ async def capture(task_id, times, check_pending=True):
 @router.post("/api/agent/jobs/{task_id}/screenshots")
 async def capture_job(task_id: str, body: Capture):
     lease(task_id, body.claim_token)
-    result = await capture(task_id, body.times)
+    try:
+        result = await capture(task_id, body.times)
+    except asyncio.CancelledError:
+        if app().tasks.get(task_id, {}).get("_cancel_requested"):
+            raise HTTPException(409, "任务已取消") from None
+        raise
     lease(task_id, body.claim_token)
     return result
 
@@ -432,6 +446,10 @@ async def crop_job(task_id: str, body: CropRequest):
             'accepted':accept,'policy':POLICY,'context_complete':body.context_complete,'clearly_better':body.clearly_better})
         write_job(task_id,latest)
         return {'accepted':accept,'screenshot':next(s for s in latest['screenshots'] if s['filename']==body.filename) if accept else original,'use_full_frame':not accept}
+    except asyncio.CancelledError:
+        if task.get('_cancel_requested'):
+            raise HTTPException(409, '任务已取消') from None
+        raise
     finally:task['_agent_capture']=False
 
 
@@ -554,7 +572,7 @@ async def retry_auto(task_id: str, body: AutoSettings):
     pending(task_id)
     from .agent_auto import launch
     data = read_job(task_id)
-    if data.get('lease_until', 0) > time.time():
+    if safe_number(data.get('lease_until')) > time.time():
         raise HTTPException(409, '任务正在由 agent 处理')
     if body.agent_provider not in ('codex', 'claude', 'antigravity', 'qwen', 'custom'):
         raise HTTPException(422, '不支持的 agent')

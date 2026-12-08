@@ -16,6 +16,7 @@ function stopWatchingGpuInstall() {
     clearTimeout(gpuRuntimeInstallTimer);
     gpuRuntimeInstallTimer = null;
     gpuRuntimeViewPinned = false;
+    gpuRuntimeJob = null;
 }
 
 function closeGpuRuntimeDialog() {
@@ -57,41 +58,53 @@ async function recheckGpuRuntime() {
     button.disabled = true;
     byId('gpuRuntimeDialogStatus').textContent = '正在检查组件…';
     try {
-        const runtime = await refreshGpuDetected();
-        if (byId('gpuRuntimeDialog').open && runtime) {
-            byId('gpuRuntimeDialogStatus').textContent = runtime.status === 'present'
-                ? '已找到所需文件，请从托盘重启软件。' : '仍缺少所需组件，请按说明完成准备。';
+        const runtime = await refreshGpuDetected(true);
+        if (byId('gpuRuntimeDialog').open) {
+            if (runtime) {
+                byId('gpuRuntimeDialogStatus').textContent = runtime.status === 'present'
+                    ? '已找到所需文件，请从托盘重启软件。' : '仍缺少所需组件，请按说明完成准备。';
+            } else {
+                byId('gpuRuntimeDialogStatus').textContent = '未检测到可用显卡，请确认驱动后重新检测。';
+            }
         }
     } finally { button.disabled = false; }
 }
 
-async function refreshGpuDetected() {
+async function refreshGpuDetected(force = false) {
     const sequence = ++gpuDetectionSequence;
     const hint = byId('gpuDetected');
-    if (!byId('useGpu').checked) {
+    const useGpuChecked = byId('useGpu').checked;
+    if (!useGpuChecked && !force) {
         renderGpuRuntime(null);
         hint.hidden = true;
         hint.textContent = '';
         return;
     }
-    hint.hidden = false;
-    hint.dataset.state = 'pending';
-    hint.textContent = '正在检测显卡…';
+    if (useGpuChecked) {
+        hint.hidden = false;
+        hint.dataset.state = 'pending';
+        hint.textContent = '正在检测显卡…';
+    }
     try {
-        const response = await fetch(`${API_BASE}/gpu-device?backend=${selectedGpuBackend()}`, {cache:'no-store'});
+        const backend = useGpuChecked ? selectedGpuBackend() : 'auto';
+        const response = await fetch(`${API_BASE}/gpu-device?backend=${backend}`, {cache:'no-store'});
         const data = await readResponse(response, '检测显卡失败');
         if (sequence !== gpuDetectionSequence) return;
-        hint.dataset.state = data.detected ? 'detected' : 'pending';
-        const wasOpen = byId('gpuRuntimeDialog').open;
-        renderGpuRuntime(data.runtime);
-        if (wasOpen && !gpuRuntimeViewPinned && data.runtime?.status === 'present') showToast('已找到所需文件，请从托盘重启软件。', 'success');
-        const engine = selectedGpuBackend() === 'auto' && data.backend ? `（${data.backend === 'cuda' ? '优先 CUDA' : data.backend === 'cpu' ? 'CPU' : 'Vulkan'}）` : '';
-        hint.textContent = data.detected ? `已检测到显卡：${data.name}${engine}` : '未检测到可用显卡，将使用 CPU';
-        return data.runtime;
+        if (useGpuChecked) {
+            hint.dataset.state = data.detected ? 'detected' : 'pending';
+            const wasOpen = byId('gpuRuntimeDialog').open;
+            renderGpuRuntime(data.runtime);
+            if (wasOpen && !gpuRuntimeViewPinned && data.runtime?.status === 'present') showToast('已找到所需文件，请从托盘重启软件。', 'success');
+            const engine = selectedGpuBackend() === 'auto' && data.backend ? `（${data.backend === 'cuda' ? '优先 CUDA' : data.backend === 'cpu' ? 'CPU' : 'Vulkan'}）` : '';
+            hint.textContent = data.detected ? `已检测到显卡：${data.name}${engine}` : '未检测到可用显卡，将使用 CPU';
+        }
+        return data.runtime || null;
     } catch {
         if (sequence !== gpuDetectionSequence) return;
-        hint.dataset.state = 'pending';
-        hint.textContent = '暂时无法检测显卡，请确认软件已重启';
+        if (useGpuChecked) {
+            hint.dataset.state = 'pending';
+            hint.textContent = '暂时无法检测显卡，请确认软件已重启';
+        }
         if (byId('gpuRuntimeDialog').open) byId('gpuRuntimeDialogStatus').textContent = '组件检查失败，请稍后重新检测。';
     }
 }
@@ -147,6 +160,7 @@ async function openGpuInstallDialog() {
     const dialog = byId('gpuRuntimeDialog');
     byId('gpuRuntimeInstallBtn').disabled = true;
     byId('gpuRuntimeRecheckBtn').disabled = false;
+    byId('gpuRuntimeInstallProgress').hidden = true;
     byId('gpuRuntimeDialogStatus').textContent = '正在检查组件…';
     if (!dialog.open) dialog.showModal();
     try {
@@ -164,6 +178,7 @@ async function openGpuInstallDialog() {
             if (gpuInstallActive(job)) pollGpuInstall(sequence);
         } else {
             gpuRuntimeJob = job;
+            byId('gpuRuntimeInstallProgress').hidden = true;
             byId('gpuRuntimeInstallBtn').disabled = !['cuda', 'vulkan'].includes(device.backend);
             byId('gpuRuntimeDialogStatus').textContent = device.detected
                 ? '点击一键安装，自动下载、安装并检查所需组件。'
@@ -171,6 +186,7 @@ async function openGpuInstallDialog() {
         }
     } catch (error) {
         if (sequence !== gpuRuntimeInstallSequence) return;
+        byId('gpuRuntimeInstallProgress').hidden = true;
         byId('gpuRuntimeDialogStatus').textContent = error.message;
     }
 }

@@ -195,18 +195,23 @@ def build_word_document(markdown: str, task_dir: Path) -> bytes:
             paragraph = None
         elif kind == 'table_open':
             columns = 0
+            row_columns = 0
             for item in tokens[index + 1:]:
-                if item.type == 'tr_close':
+                if item.type == 'table_close':
                     break
-                if item.type == 'th_open':
-                    columns += 1
+                if item.type == 'tr_open':
+                    row_columns = 0
+                elif item.type in ('th_open', 'td_open'):
+                    row_columns += 1
+                elif item.type == 'tr_close':
+                    columns = max(columns, row_columns)
             table = document.add_table(rows=0, cols=max(columns, 1))
             table.style = 'Table Grid'
         elif kind == 'tr_open' and table is not None:
             row = iter(table.add_row().cells)
         elif kind in ('th_open', 'td_open') and row is not None:
-            cell = next(row)
-            paragraph = cell.paragraphs[0]
+            cell = next(row, None)
+            paragraph = cell.paragraphs[0] if cell is not None else None
             bold = kind == 'th_open'
         elif kind in ('th_close', 'td_close'):
             cell = paragraph = None

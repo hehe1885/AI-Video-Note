@@ -1025,6 +1025,10 @@ window.AIVideoNoteEnglish = {
   "可信度是模型自评，并非实测正确率。高可信建议预填，可逐项撤回；中低可信建议请结合音频核对。": "Confidence is a model self-assessment, not measured accuracy. High-confidence suggestions are prefilled and reversible; check medium/low suggestions against the audio.",
   "AI已完成字幕校对。请核对修改建议，确认后继续处理。": "AI proofreading is complete. Review the suggestions and confirm to continue.",
   "AI可信度：": "AI confidence: ",
+  "AI可信度：高": "AI confidence: High",
+  "AI可信度：中": "AI confidence: Medium",
+  "AI可信度：低": "AI confidence: Low",
+  "AI可信度：未评估": "AI confidence: Not assessed",
   "未评估": "Not assessed",
   "高": "High",
   "中": "Medium",
@@ -1061,5 +1065,12 @@ window.AIVideoNoteEnglish = {
   "（正在处理 {0}/{1}）": "({0}/{1} Running) ",
   "开始转写": "Start transcribing",
   "再次转写": "Transcribe again",
-  "检测到 B 站链接。填写访问凭据可优先使用 AI 字幕（更快、更准确）。是否现在填写？": "Bilibili link detected. Entering credentials allows AI subtitles first (faster and more accurate). Enter them now?"
+  "检测到 B 站链接。填写访问凭据可优先使用 AI 字幕（更快、更准确）。是否现在填写？": "Bilibili link detected. Entering credentials allows AI subtitles first (faster and more accurate). Enter them now?",
+  "AI 字幕核对": "AI subtitle proofreading",
+  "都开启（笔记与字幕模式）": "Both modes (notes & subtitles)",
+  "仅笔记模式开启": "Notes mode only",
+  "仅字幕模式开启": "Subtitles mode only",
+  "都不开启": "Off for both modes",
+  "开启后在生成笔记或导出字幕前调用 AI 校对错字与疑点；关闭则直接使用识别结果。": "When enabled, AI proofreads typos and ambiguous segments before generating notes or exporting subtitles. When off, raw transcripts are used directly.",
+  "仅转录字幕：已关闭字幕模式 AI 核对，识别完成后将直接导出带时间轴的字幕，无需调用模型或填写 API Key。": "Transcript only: AI proofreading is off for subtitles mode. Timestamped subtitles will be exported directly without calling an AI model or requiring an API key."
 };

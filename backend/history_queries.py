@@ -1,9 +1,35 @@
 """Compact history from all manifests without loading note bodies."""
 from datetime import date, datetime, timezone, timedelta
+import threading
 from . import task_storage
 from .task_recovery import recovered_status, safe_number
 
 ACTIVE = {'pending', 'queued', 'processing', 'cancelling', 'awaiting_agent'}
+_MANIFEST_CACHE: dict[str, tuple[tuple[int, int, int], dict]] = {}
+_MANIFEST_CACHE_LOCK = threading.Lock()
+_MANIFEST_CACHE_MAX = 2048
+
+
+def _cached_manifest(directory):
+    path = directory / 'task.json'
+    try:
+        stat = path.stat()
+    except OSError:
+        with _MANIFEST_CACHE_LOCK:
+            _MANIFEST_CACHE.pop(str(path), None)
+        return {}
+    signature = (stat.st_mtime_ns, stat.st_size, stat.st_ino)
+    key = str(path)
+    with _MANIFEST_CACHE_LOCK:
+        cached = _MANIFEST_CACHE.get(key)
+        if cached is not None and cached[0] == signature:
+            return cached[1]
+    manifest = task_storage.read_manifest(directory)
+    with _MANIFEST_CACHE_LOCK:
+        if len(_MANIFEST_CACHE) >= _MANIFEST_CACHE_MAX:
+            _MANIFEST_CACHE.clear()
+        _MANIFEST_CACHE[key] = (signature, manifest)
+    return manifest
 
 def _number(value):
     return safe_number(value)
@@ -26,7 +52,7 @@ def collect_history(workspace, memory, q, status, output, start_date, end_date, 
     try: directories = task_storage.directories(workspace)
     except OSError: directories = []
     for directory in directories:
-        manifest = task_storage.read_manifest(directory)
+        manifest = _cached_manifest(directory)
         if not manifest: continue
         saved = manifest.get('runtime') if isinstance(manifest.get('runtime'), dict) else {}
         result = saved.get('result') if isinstance(saved.get('result'), dict) else {}

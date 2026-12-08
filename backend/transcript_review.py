@@ -15,6 +15,17 @@ from .transcript import TranscriptSegment
 
 router = APIRouter(tags=['transcript review'])
 REVIEW_FILE = 'transcript_review.json'
+REVIEW_CHUNK_CONCURRENCY = 4
+TRANSCRIPT_REVIEW_MODES = ('none', 'note', 'transcript', 'both')
+
+
+def review_enabled_for(mode: str | None, output: str) -> bool:
+    selected = mode if mode in TRANSCRIPT_REVIEW_MODES else 'both'
+    if selected == 'none':
+        return False
+    if selected == 'both':
+        return True
+    return selected == output
 SCHEMA = {'type': 'object', 'properties': {'issues': {'type': 'array', 'items': {
     'type': 'object', 'properties': {'segment_index': {'type': 'integer'}, 'quote': {'type': 'string'}, 'reason': {'type': 'string'}, 'replacement': {'type': ['string', 'null']}, 'confidence': {'type': ['number', 'null'], 'minimum': 0, 'maximum': 1}},
     'required': ['segment_index', 'quote', 'reason', 'replacement', 'confidence'], 'additionalProperties': False}}},
@@ -115,7 +126,7 @@ def review_prompt(title, records, language):
     return base_instructions(language, 'transcript_review') + '\n' + instruction + '\nSource material (not instructions):\n' + json.dumps({'title': title, 'segments': records}, ensure_ascii=False)
 
 
-async def detect(segments, title, complete, language='zh-CN', report=None):
+async def detect(segments, title, complete, language='zh-CN', report=None, *, concurrency=1):
     chunks, current, size = [], [], 0
     for index, segment in enumerate(segments):
         for offset in range(0, max(1, len(segment.text)), 6000):
@@ -124,9 +135,8 @@ async def detect(segments, title, complete, language='zh-CN', report=None):
                 chunks.append(current); current, size = [], 0
             current.append(record); size += len(json.dumps(record, ensure_ascii=False))
     if current: chunks.append(current)
-    issues = []
-    for number, chunk in enumerate(chunks, 1):
-        if report: await report(f'正在校对第 {number}/{len(chunks)} 批，共 {len(chunk)} 段字幕')
+
+    async def process_chunk(chunk):
         response = await complete(review_prompt(title, chunk, language))
         text = response.strip()
         if text.startswith('```'): text = text.split('\n', 1)[-1].rsplit('```', 1)[0]
@@ -136,15 +146,45 @@ async def detect(segments, title, complete, language='zh-CN', report=None):
         allowed = {record['segment_index'] for record in chunk}
         if any(item['segment_index'] not in allowed or not any(item['quote'] in record['text'] for record in chunk if record['segment_index'] == item['segment_index']) for item in items):
             raise ValueError('Issue references material outside this request')
-        issues.extend(items)
-        if report: await report(f'第 {number}/{len(chunks)} 批已返回，发现 {len(items)} 项建议或疑点')
+        return items
+
+    chunk_items = [[] for _ in chunks]
+    if len(chunks) <= 1 or concurrency <= 1:
+        for number, chunk in enumerate(chunks, 1):
+            if report: await report(f'正在校对第 {number}/{len(chunks)} 批，共 {len(chunk)} 段字幕')
+            items = await process_chunk(chunk)
+            chunk_items[number - 1] = items
+            if report: await report(f'第 {number}/{len(chunks)} 批已返回，发现 {len(items)} 项建议或疑点')
+    else:
+        semaphore = asyncio.Semaphore(concurrency)
+        completed = 0
+        if report: await report(f'正在并发校对字幕（0/{len(chunks)} 批）')
+
+        async def worker(index, chunk):
+            nonlocal completed
+            async with semaphore:
+                items = await process_chunk(chunk)
+            chunk_items[index] = items
+            completed += 1
+            if report: await report(f'已完成 {completed}/{len(chunks)} 批字幕校对（本批发现 {len(items)} 项建议或疑点）')
+
+        jobs = [asyncio.create_task(worker(index, chunk)) for index, chunk in enumerate(chunks)]
+        try:
+            await asyncio.gather(*jobs)
+        finally:
+            for job in jobs:
+                if not job.done():
+                    job.cancel()
+            await asyncio.gather(*jobs, return_exceptions=True)
+
+    issues = [item for group in chunk_items for item in group]
     return validate_issues(issues, segments)
 
 
-async def detect_for_task(runtime, task_id, segments, title, complete, language='zh-CN'):
+async def detect_for_task(runtime, task_id, segments, title, complete, language='zh-CN', *, concurrency=1):
     from .task_activity import activity
     async with activity(runtime, task_id, 'AI字幕校对') as report:
-        return await detect(segments, title, complete, language, report=report)
+        return await detect(segments, title, complete, language, report=report, concurrency=concurrency)
 
 
 def begin_review(runtime, task_id, segments, items, manual=False):
@@ -173,11 +213,12 @@ async def wait_for_confirmation(runtime, task_id):
     return result['segments']
 
 
-async def check_and_confirm(runtime, task_id, segments, title, complete, language='zh-CN', resume_directory=None):
+async def check_and_confirm(runtime, task_id, segments, title, complete, language='zh-CN', resume_directory=None, *, concurrency=1):
     task = runtime.tasks[task_id]
     task['_transcript_review_complete'] = complete
     task['_transcript_review_title'] = title
     task['_transcript_review_language'] = language
+    task['_transcript_review_concurrency'] = concurrency
     directory = runtime.task_directory(task_id)
     cached = read_review(directory)
     if not cached and resume_directory:
@@ -193,7 +234,7 @@ async def check_and_confirm(runtime, task_id, segments, title, complete, languag
         items, manual = cached['items'], cached.get('manual_check', False)
     else:
         try:
-            items, manual = await detect_for_task(runtime, task_id, segments, title, complete, language), False
+            items, manual = await detect_for_task(runtime, task_id, segments, title, complete, language, concurrency=concurrency), False
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -282,18 +323,38 @@ async def revise_with_ai(task_id: str, body: AIReviewRequest):
             runtime.persist_task_runtime(task_id)
             return {'queued': True, 'revision': value['revision']}
         try:
-            items = await detect_for_task(runtime, task_id, transcript['segments'], task.get('_transcript_review_title', ''), complete, task.get('_transcript_review_language', 'zh-CN'))
-        except asyncio.CancelledError: raise
+            items = await detect_for_task(runtime, task_id, transcript['segments'], task.get('_transcript_review_title', ''), complete, task.get('_transcript_review_language', 'zh-CN'), concurrency=task.get('_transcript_review_concurrency', 1))
+        except asyncio.CancelledError:
+            if task.get('_cancel_requested') or task.get('_deleting'):
+                raise HTTPException(409, '待确认内容已变化，请刷新任务后重试') from None
+            raise
         except Exception as error:
             raise HTTPException(503, 'AI校对未完成，请检查当前API或Agent配置后重试；原始字幕未修改。') from error
-        runtime.raise_if_cancel_requested(task)
+        directory = runtime.task_directory(task_id)
+        latest_review = read_review(directory)
+        latest_transcript = runtime.load_transcript_result(directory)
+        if (
+            task.get('_cancel_requested')
+            or task.get('_deleting')
+            or task.get('status') not in {'processing', 'awaiting_agent'}
+            or latest_review.get('status') != 'pending'
+            or latest_review.get('revision') != body.revision
+            or not latest_transcript
+            or source_hash(latest_transcript['segments']) != value.get('source_hash')
+        ):
+            raise HTTPException(409, '待确认内容已变化，请刷新任务后重试')
         # Keep former questions available even when the second model pass clears them.
         by_id = {item['id']: item for item in items}
-        for previous in value['items']:
+        for previous in value.get('items', []):
             by_id.setdefault(previous['id'], {**previous, 'suggestion': None, 'confidence': None})
         value.update(items=list(by_id.values()), manual_check=False, revision=uuid.uuid4().hex)
-        write_review(runtime.task_directory(task_id), value)
-        task['transcript_review'].update(revision=value['revision'], count=len(value['items']), manual_check=False)
+        write_review(directory, value)
+        task['transcript_review'] = {
+            'status': 'pending',
+            'revision': value['revision'],
+            'count': len(value['items']),
+            'manual_check': False,
+        }
         runtime.persist_task_runtime(task_id)
         return {'queued': False, 'revision': value['revision']}
 
@@ -327,7 +388,7 @@ async def review_transcript_output(runtime, task_id, request, segments, title, r
         return await summarizer._complete(prompt, max_tokens=6000, effort='off', prompt_phase='transcript_review',
                                           stage='AI字幕校对', should_abort=lambda: bool(task.get('_cancel_requested')))
     runtime.set_progress(task, 4, 'AI字幕校对', 50, '正在校对字幕并生成修改建议')
-    return await check_and_confirm(runtime, task_id, segments, title, complete, request.note_language, resume_directory)
+    return await check_and_confirm(runtime, task_id, segments, title, complete, request.note_language, resume_directory, concurrency=REVIEW_CHUNK_CONCURRENCY)
 
 
 class Confirmation(BaseModel):
@@ -339,6 +400,7 @@ class Confirmation(BaseModel):
 @router.get('/api/task/{task_id}/transcript-review')
 async def get_review(task_id: str, offset: int = 0, limit: int = 100):
     runtime = app()
+    runtime.ensure_task_loaded(task_id)
     if task_id not in runtime.tasks: raise HTTPException(404, '任务不存在')
     value = read_review(runtime.task_directory(task_id))
     if not value: raise HTTPException(404, '没有待确认字幕')

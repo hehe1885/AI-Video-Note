@@ -4,6 +4,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import math
 from pathlib import Path
 import re
 import uuid
@@ -31,7 +32,11 @@ def _clean(value, depth=0):
                 if not SENSITIVE.search(key) and key not in {'__proto__', 'prototype', 'constructor'}}
     if isinstance(value, list):
         return [_clean(item, depth + 1) for item in value]
-    if value is None or isinstance(value, (str, bool, int, float)):
+    if value is None or isinstance(value, (str, bool, int)):
+        return value
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise PreferencesError('invalid_preferences', '设置内容无效', 422)
         return value
     raise PreferencesError('invalid_preferences', '设置内容无效', 422)
 
@@ -102,18 +107,25 @@ def _migrate(value):
     return result
 
 
-def _merge(current, incoming):
+_REPLACED_MAP_PATHS = {'by_provider', 'confirmations.whisper_download', 'global.agent_models'}
+
+
+def _merge(current, incoming, prefix=''):
     result = copy.deepcopy(current)
     for key, value in incoming.items():
-        if isinstance(value, dict) and isinstance(result.get(key), dict):
-            result[key] = _merge(result[key], value)
+        path = f'{prefix}.{key}' if prefix else key
+        if isinstance(value, dict) and isinstance(result.get(key), dict) and path not in _REPLACED_MAP_PATHS:
+            result[key] = _merge(result[key], value, path)
         else:
             result[key] = copy.deepcopy(value)
     return result
 
 
 def _encode(value):
-    data = json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False).encode('utf-8')
+    try:
+        data = json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False).encode('utf-8')
+    except (TypeError, ValueError) as exc:
+        raise PreferencesError('invalid_preferences', '设置内容无效', 422) from exc
     if len(data) > MAX_BYTES:
         raise PreferencesError('preferences_too_large', '设置文件过大', 413)
     return data

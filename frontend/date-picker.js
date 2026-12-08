@@ -119,7 +119,12 @@
         document.addEventListener('focusin',event=>{if(active && !popup.contains(event.target) && event.target!==active)close();});
         document.addEventListener('keydown',event=>{if(active && event.key==='Escape'){event.preventDefault();close(true);}});
         window.addEventListener('resize',()=>close());
-        window.addEventListener('scroll',()=>close(),true);
+        window.addEventListener('scroll', event => {
+            if (!active) return;
+            const target = event.target;
+            if (target && popup.contains(target)) return;
+            if (target === document || target === window || target?.contains?.(active)) close();
+        }, true);
         window.addEventListener('ui-language-changed',()=>{if(active)render();});
     }
     if(document.readyState==='loading') document.addEventListener('DOMContentLoaded',init); else init();

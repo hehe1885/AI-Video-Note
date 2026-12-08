@@ -141,7 +141,7 @@ def render_formulas(formulas):
                     f'<link rel="stylesheet" href="{(vendor / "katex.min.css").as_uri()}">'
                     f'<script src="{(vendor / "katex.min.js").as_uri()}"></script>'
                     f'<script src="{(vendor / "mhchem.min.js").as_uri()}"></script>'
-                    '<style>body{margin:8px;background:white}#formula{display:inline-block;padding:5px;font-size:20px}.katex-display{margin:0}</style>'
+                    '<style>body{margin:8px;background:white}#formula{display:block}.formula-row{margin:0 0 12px 0}.formula-box{display:inline-block;padding:5px;font-size:20px}.katex-display{margin:0}</style>'
                     '<div id="formula"></div>', encoding='utf-8')
                 target = call('Target.createTarget', {'url': 'about:blank'})['targetId']
                 session = call('Target.attachToTarget', {'targetId': target, 'flatten': True})['sessionId']
@@ -151,16 +151,30 @@ def render_formulas(formulas):
                 if navigation.get('errorText'):
                     raise RuntimeError('公式页面加载失败：' + navigation['errorText'])
                 wait_for_formula_page(call, session)
-                for source, display in missing:
-                    expression = '(async()=>{const el=document.getElementById("formula");katex.render(' + json.dumps(source) + ',el,{displayMode:' + str(display).lower() + ',throwOnError:false,trust:false,maxExpand:1000});await document.fonts.ready;const r=el.getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,height:r.height}})()'
+                batch_size = 20
+                for start in range(0, len(missing), batch_size):
+                    batch = missing[start:start + batch_size]
+                    payload = json.dumps([[source, bool(display)] for source, display in batch], ensure_ascii=False)
+                    expression = (
+                        '(async()=>{const host=document.getElementById("formula");host.textContent="";'
+                        'const items=' + payload + ';const boxes=[];'
+                        'for(const [src,disp] of items){const row=document.createElement("div");row.className="formula-row";'
+                        'const box=document.createElement("span");box.className="formula-box";'
+                        'katex.render(src,box,{displayMode:disp,throwOnError:false,trust:false,maxExpand:1000});'
+                        'row.appendChild(box);host.appendChild(row);boxes.push(box);}'
+                        'await document.fonts.ready;'
+                        'return boxes.map(el=>{const r=el.getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,height:r.height};});})()'
+                    )
                     reply = call('Runtime.evaluate', dict(expression=expression, awaitPromise=True, returnByValue=True), session)
                     if reply.get('exceptionDetails'):
-                        raise RuntimeError('公式渲染失败：' + source[:80] + '；' + evaluation_error(reply))
-                    bounds = reply['result']['value']
-                    if bounds['width'] > 15000 or bounds['height'] > 15000:
-                        raise RuntimeError('单个公式过大，请拆分为多个公式后导出。')
-                    encoded = call('Page.captureScreenshot', dict(format='png', captureBeyondViewport=True, clip={**bounds, 'scale': 1}), session)['data']
-                    _cache[(source, display)] = base64.b64decode(encoded)
+                        sample = batch[0][0][:80] if batch else ''
+                        raise RuntimeError('公式渲染失败：' + sample + '；' + evaluation_error(reply))
+                    rects = reply['result']['value']
+                    for (source, display), bounds in zip(batch, rects):
+                        if bounds['width'] > 15000 or bounds['height'] > 15000:
+                            raise RuntimeError('单个公式过大，请拆分为多个公式后导出。')
+                        encoded = call('Page.captureScreenshot', dict(format='png', captureBeyondViewport=True, clip={**bounds, 'scale': 1}), session)['data']
+                        _cache[(source, display)] = base64.b64decode(encoded)
         result = {item: _cache[item] for item in formulas}
         # Bound retained memory, without dropping images required by this export.
         if len(_cache) > 256:

@@ -45,6 +45,7 @@ def export_settings(workspace):
 
 def preview_restore(workspace, document):
     store = PreferencesStore(workspace)
+    store.workspace.mkdir(parents=True, exist_ok=True)
     with FileLock(str(store.workspace / '.preferences.lock'), timeout=10):
         raw, schema, prefs, created = _source(document)
         return {'backup_revision': _hash(raw), 'current_revision': _hash(_current(store)),
@@ -54,6 +55,7 @@ def preview_restore(workspace, document):
 
 def restore_settings(workspace, document, backup_revision, current_revision):
     store = PreferencesStore(workspace)
+    store.workspace.mkdir(parents=True, exist_ok=True)
     with FileLock(str(store.workspace / '.preferences.lock'), timeout=10):
         raw, _, prefs, _ = _source(document)
         current = _current(store)

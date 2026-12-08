@@ -58,16 +58,57 @@ def process_job(job):
             stream=media.streams.video[0]
             if not stream.codec_context.is_hwaccel:raise RuntimeError('Hardware decoder is unavailable')
             duration=(media.duration or 0)/av.time_base
-            times=sorted(set(job['timestamps'])) if job.get('timestamps') is not None else range(0,int(duration)+1,int(job['interval']))
-            for stamp in times:
-                if not math.isfinite(stamp) or stamp<0:continue
-                media.seek(int(stamp*av.time_base),backward=True)
-                for frame in media.decode(video=0):
-                    if job.get('timestamps') is not None and (frame.time is None or frame.time<stamp):continue
-                    name=f"ai_frame_{len(images):04d}_{round(stamp*1000)}ms.jpg" if job.get('timestamps') is not None else f"frame_{len(images):04d}_{stamp}s.jpg"
-                    frame.to_image().save(destination/name,quality=85 if job.get('timestamps') is not None else 82)
-                    images.append({'time':stamp,'file':name})
-                    break
+            if job.get('timestamps') is not None:
+                targets=sorted({stamp for stamp in job['timestamps'] if math.isfinite(stamp) and stamp>=0})
+                forward_window=10.0
+                idx=0
+                while idx<len(targets):
+                    media.seek(int(targets[idx]*av.time_base),backward=True)
+                    need_seek=False
+                    for frame in media.decode(video=0):
+                        if frame.time is None or frame.time<targets[idx]:continue
+                        image=frame.to_image()
+                        while idx<len(targets) and frame.time>=targets[idx]:
+                            stamp=targets[idx]
+                            name=f"ai_frame_{len(images):04d}_{round(stamp*1000)}ms.jpg"
+                            image.save(destination/name,quality=85)
+                            images.append({'time':stamp,'file':name})
+                            idx+=1
+                        if idx>=len(targets):break
+                        if targets[idx]-frame.time>forward_window:
+                            need_seek=True
+                            break
+                    if not need_seek:break
+            else:
+                step=max(1,int(job['interval']))
+                targets=[float(stamp) for stamp in range(0,int(duration)+1,step)]
+                forward_window=10.0
+                idx=0
+                while idx<len(targets):
+                    media.seek(int(targets[idx]*av.time_base),backward=True)
+                    need_seek=False
+                    last_frame=None
+                    for frame in media.decode(video=0):
+                        last_frame=frame
+                        if frame.time is None or frame.time<targets[idx]:continue
+                        image=frame.to_image()
+                        while idx<len(targets) and frame.time>=targets[idx]:
+                            stamp=int(targets[idx])
+                            name=f"frame_{len(images):04d}_{stamp}s.jpg"
+                            image.save(destination/name,quality=82)
+                            images.append({'time':stamp,'file':name})
+                            idx+=1
+                        if idx>=len(targets):break
+                        if targets[idx]-frame.time>forward_window:
+                            need_seek=True
+                            break
+                    if not need_seek:
+                        if idx<len(targets) and last_frame is not None:
+                            stamp=int(targets[idx])
+                            name=f"frame_{len(images):04d}_{stamp}s.jpg"
+                            last_frame.to_image().save(destination/name,quality=82)
+                            images.append({'time':stamp,'file':name})
+                        break
         return {'images':images}
     raise ValueError('Unsupported video operation')
 

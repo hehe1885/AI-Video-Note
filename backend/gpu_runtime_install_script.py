@@ -25,7 +25,18 @@ function Write-Status($value) {
     $temporary = Join-Path $cacheRoot ([Guid]::NewGuid().ToString('N') + '.json.tmp')
     try {
         [IO.File]::WriteAllText($temporary, ($value | ConvertTo-Json -Depth 5), [Text.Encoding]::UTF8)
-        Move-Item -LiteralPath $temporary -Destination $resultPath -Force
+        for ($attempt = 0; $attempt -lt 10; $attempt++) {
+            try {
+                Move-Item -LiteralPath $temporary -Destination $resultPath -Force
+                return
+            } catch {
+                if ($attempt -eq 9) {
+                    if ($value.status -eq 'installing') { return }
+                    throw
+                }
+                Start-Sleep -Milliseconds 50
+            }
+        }
     } finally {
         if (Test-Path -LiteralPath $temporary) { Remove-Item -LiteralPath $temporary -Force }
     }

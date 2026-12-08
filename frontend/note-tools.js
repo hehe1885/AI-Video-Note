@@ -20,7 +20,7 @@
     }
     function renderTemplates(id = '') {
         const select = node('noteTemplate');
-        select.replaceChildren(new Option(tr('请选择模板'), ''));
+        select.replaceChildren(new Option('请选择模板', ''));
         (prefs.templates || []).forEach(t => {
             const option = new Option(t.name, t.id);
             option.setAttribute('data-no-i18n', '');
@@ -63,12 +63,14 @@
         if (PROVIDER_CONFIG[template.provider]) {
             prefs.provider = template.provider;
             if (template.provider === 'custom') {
-                let record = prefs.customs.find(r => r.id === template.custom_id && r.base_url === template.model?.base_url);
+                let record = prefs.customs.find(r => r.id === template.custom_id && r.base_url === template.model?.base_url)
+                    || prefs.customs.find(r => r.base_url === (template.model?.base_url || '') && r.label === (template.model?.label || '自定义接口'));
                 if (!record) {
                     record = newCustomEntry(template.model?.label || '自定义接口');
                     prefs.customs.push(record);
                 }
                 Object.assign(record, template.model);
+                template.custom_id = record.id;
                 prefs.custom_id = record.id;
             } else if (template.model) Object.assign(providerRecord(template.provider), template.model);
         }
@@ -85,6 +87,7 @@
 
     let reviewTaskId = null;
     let revision = 0;
+    let seekToken = 0;
     let data = null;
     let page = 0;
     let filtered = [];
@@ -97,6 +100,7 @@
     };
     function resetReview() {
         revision++;
+        seekToken++;
         reviewTaskId = null;
         data = null;
         page = 0;
@@ -151,6 +155,7 @@
     async function seek(seconds, index = nearestSegment(seconds)) {
         const taskId = reviewTaskId;
         if (!data || !taskId) return;
+        const mySeekToken = ++seekToken;
         node('noteReviewPanel').hidden = false;
         node('noteReviewLayout').classList.add('review-open');
         node('reviewToggleBtn').setAttribute('aria-expanded','true');
@@ -170,15 +175,15 @@
                     player.addEventListener('loadedmetadata', ready, {once:true});
                     player.addEventListener('error', failed, {once:true});
                     timer = setTimeout(failed, 12000);
-                }).catch(error => { if (reviewTaskId === taskId) showToast(error.message, 'error'); });
+                }).catch(error => { if (mySeekToken === seekToken && reviewTaskId === taskId) showToast(error.message, 'error'); });
             }
-            if (reviewTaskId !== taskId || player.readyState < 1) return;
+            if (mySeekToken !== seekToken || reviewTaskId !== taskId || node('noteReviewPanel').hidden || player.readyState < 1) return;
             player.currentTime = Number.isFinite(player.duration) ? Math.min(offset, Math.max(0, player.duration - .01)) : offset;
-            player.play().catch(() => { if (reviewTaskId === taskId) showToast('已定位时间点，请点击播放器播放', 'info'); });
+            player.play().catch(() => { if (mySeekToken === seekToken && reviewTaskId === taskId) showToast('已定位时间点，请点击播放器播放', 'info'); });
         } else if (segment?.replay_url) {
             const link = node('reviewSourceLink');
             link.href = segment.replay_url;
-            link.textContent = tr(segment.precise_jump ? '打开原视频并跳到此处' : '打开原视频（请手动定位时间点）');
+            link.textContent = segment.precise_jump ? '打开原视频并跳到此处' : '打开原视频（请手动定位时间点）';
             link.hidden = false;
             link.focus();
             // Keep external navigation user-triggered, avoiding popup blockers after async fetches.
@@ -205,19 +210,26 @@
             else time.type = 'button';
             time.className = 'review-time';
             time.textContent = `${stamp(s.start)}–${stamp(s.end)}`;
-            time.setAttribute('aria-label', `${tr('定位字幕时间点')} ${stamp(s.start)}`);
+            time.setAttribute('aria-label', `定位字幕时间点 ${stamp(s.start)}`);
             time.addEventListener('click', () => external ? highlight(i) : seek(s.start,i));
-            const copy = document.createElement('button'); copy.type = 'button'; copy.className = 'button ghost compact-button review-copy'; copy.textContent = tr('复制原文');
+            const copy = document.createElement('button'); copy.type = 'button'; copy.className = 'button ghost compact-button review-copy'; copy.textContent = '复制原文';
             copy.addEventListener('click', async () => {
+                if (typeof copyTextToClipboard === 'function') {
+                    await copyTextToClipboard(s.text, '原文已复制');
+                    return;
+                }
                 try { await navigator.clipboard.writeText(s.text); showToast('原文已复制', 'success'); }
-                catch { copyTextFallback(s.text); showToast('原文已复制', 'success'); }
+                catch {
+                    try { copyTextFallback(s.text); showToast('原文已复制', 'success'); }
+                    catch (err) { showToast(`复制失败：${err.message}`, 'error'); }
+                }
             });
             const text = document.createElement('p'); text.setAttribute('data-no-i18n',''); text.textContent = s.text;
             head.append(time,copy); row.append(head,text); list.append(row);
         });
         node('reviewPrevBtn').disabled = !page;
         node('reviewNextBtn').disabled = page >= pages-1;
-        node('reviewPageInfo').textContent = `${page+1} / ${pages} · ${filtered.length} ${tr('段字幕')}`;
+        node('reviewPageInfo').textContent = `${page+1} / ${pages} · ${filtered.length} 段字幕`;
         highlight(activeIndex);
     }
     function attachNoteTimes() {
@@ -248,11 +260,11 @@
         panel.hidden = !open;
         node('noteReviewLayout').classList.toggle('review-open',open);
         node('reviewToggleBtn').setAttribute('aria-expanded',String(open));
-        if (!open) { node('reviewPlayer').pause(); return; }
+        if (!open) { seekToken++; node('reviewPlayer').pause(); return; }
         if (data) return;
         const taskId = reviewTaskId;
         const token = ++revision;
-        node('noteReviewStatus').textContent = tr('正在读取原字幕…');
+        node('noteReviewStatus').textContent = '正在读取原字幕…';
         try {
             const response = await fetchWithTimeout(`${API_BASE}/task/${encodeURIComponent(taskId)}/review`, {cache:'no-store'}, 12000);
             const result = await readResponse(response, '读取字幕对照失败');
@@ -264,10 +276,10 @@
             if (data.media_url) player.src = data.media_url;
             const source = node('reviewSourceLink');
             source.hidden = !data.source_url;
-            if (data.source_url) { source.href = data.source_url; source.textContent = tr('打开原视频'); }
-            node('noteReviewStatus').textContent = tr(data.media_url
+            if (data.source_url) { source.href = data.source_url; source.textContent = '打开原视频'; }
+            node('noteReviewStatus').textContent = data.media_url
                 ? data.media_kind === 'audio' ? '点击时间点回放本地音频。原字幕是转写结果，可能存在识别错误。' : '点击时间点回放本地视频。原字幕是转写结果，可能存在识别错误。'
-                : data.source_url ? '点击字幕时间点打开原视频；部分平台需手动定位。' : '可对照和搜索原字幕；当前任务没有可回放的媒体。');
+                : data.source_url ? '点击字幕时间点打开原视频；部分平台需手动定位。' : '可对照和搜索原字幕；当前任务没有可回放的媒体。';
             filterSegments();
             attachNoteTimes();
         } catch (error) { if (token === revision) node('noteReviewStatus').textContent = error.message; }
@@ -295,7 +307,7 @@
         node('reviewPrevBtn').addEventListener('click',()=> { page--; renderSegments(); });
         node('reviewNextBtn').addEventListener('click',()=> { page++; renderSegments(); });
         node('reviewPlayer').addEventListener('timeupdate',()=> { if (data) highlight(nearestSegment(node('reviewPlayer').currentTime)); });
-        node('reviewPlayer').addEventListener('error',()=> { if (data) node('noteReviewStatus').textContent = tr('本地媒体无法播放，请打开原视频或使用本机播放器'); });
+        node('reviewPlayer').addEventListener('error',()=> { if (data) node('noteReviewStatus').textContent = '本地媒体无法播放，请打开原视频或使用本机播放器'; });
         function initializeTemplates() {
             renderTemplates();
             if (!new URLSearchParams(location.search).has('task')) {

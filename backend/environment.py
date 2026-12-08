@@ -71,7 +71,7 @@ def diagnose(root):
         rows.append({'name':label,'ok':bool(version),'detail':version or '尚未安装'})
     node = node_path(root)
     rows.append({'name':'YouTube 运行组件','ok':bool(node),'detail':node or '尚未安装'})
-    folder = Path(root) / 'workspace'
+    folder = Path(os.environ.get('AI_VIDEO_NOTE_WORKSPACE') or (Path(root) / 'workspace'))
     try:
         folder.mkdir(parents=True, exist_ok=True)
         import tempfile

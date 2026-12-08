@@ -166,14 +166,14 @@ async def detect(backend):
     elif backend == 'cuda':
         selected = automatic_device([item for item in devices if item.get('cuda') or 'nvidia' in item['name'].lower()])
     else:
-        selected = select_device(devices, backend)
+        selected = select_device([item for item in devices if item.get('vulkan', True)], backend)
     effective = 'cpu' if selected is None else ('cuda' if backend=='auto' and ('nvidia' in selected['name'].lower() or selected.get('cuda')) else ('vulkan' if backend=='auto' else backend))
     return {'detected':selected is not None,'name':selected['name'] if selected else None,'backend':effective}
 
 
 async def preferred_vulkan_precision(model,backend):
     from .whisper_vulkan import select_precision
-    selected=select_device(await probe_devices(),backend)
+    selected=select_device([item for item in await probe_devices() if item.get('vulkan', True)],backend)
     return select_precision(model,selected)
 
 
@@ -203,6 +203,7 @@ def child_main():
                 existing['cuda_index']=item['index']
             else:
                 item['cuda_index']=item['index']
+                item['vulkan']=False
                 devices.append(item)
     except (OSError,ValueError):
         pass

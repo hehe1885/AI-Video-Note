@@ -339,11 +339,14 @@ def _transcribe(root, media_path, model_name, backend, title, cancel_event, prog
             raise RuntimeError(f'Vulkan 识别失败（{code}），请改用较小模型或关闭 GPU 加速重试')
         segments = []
         for i in range(0 if digital_silence else native.lib.whisper_full_n_segments(ctx)):
-            text = native.lib.whisper_full_get_segment_text(ctx, i).decode('utf-8').strip()
+            raw_text = native.lib.whisper_full_get_segment_text(ctx, i)
+            text = (raw_text.decode('utf-8', errors='replace') if raw_text else '').strip()
             if text and text.casefold() != '[blank_audio]':
                 segments.append(TranscriptSegment(native.lib.whisper_full_get_segment_t0(ctx, i) / 100, native.lib.whisper_full_get_segment_t1(ctx, i) / 100, text))
+        raw_lang = native.lib.whisper_lang_str(native.lib.whisper_full_lang_id(ctx))
+        detected_language = raw_lang.decode('utf-8', errors='replace') if raw_lang else 'unknown'
         return {'text': ' '.join(s.text for s in segments), 'segments': segments,
-                'language': native.lib.whisper_lang_str(native.lib.whisper_full_lang_id(ctx)).decode(),
+                'language': detected_language,
                 'language_probability': None, 'device': f'Vulkan · {selected["name"]} ({precision.upper()})' if selected else 'cpu',
                 'model': model_name, 'requested_model': model_name, 'duration': duration, 'duration_after_vad': duration,
                 'fallback_note': fallback, 'model_load_seconds': round(load_seconds, 1),

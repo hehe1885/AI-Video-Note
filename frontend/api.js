@@ -29,10 +29,37 @@ async function fetchWithTimeout(url, options, timeoutMs) {
     }
 }
 
+function formatErrorDetail(detail) {
+    if (typeof detail === 'string') return detail.trim();
+    if (Array.isArray(detail)) {
+        const parts = detail.map((item) => {
+            if (typeof item === 'string') return item.trim();
+            if (item && typeof item === 'object') {
+                const msg = typeof item.msg === 'string' ? item.msg.trim()
+                    : typeof item.message === 'string' ? item.message.trim() : '';
+                const loc = Array.isArray(item.loc)
+                    ? item.loc.filter((seg) => seg !== 'body' && seg !== 'query').join('.')
+                    : '';
+                return loc && msg ? `${loc}: ${msg}` : msg;
+            }
+            return '';
+        }).filter(Boolean);
+        return parts.join('；');
+    }
+    if (detail && typeof detail === 'object') {
+        if (typeof detail.message === 'string' && detail.message.trim()) return detail.message.trim();
+        if (typeof detail.error === 'string' && detail.error.trim()) return detail.error.trim();
+    }
+    return '';
+}
+
 async function extractErrorMessage(response, fallbackMessage) {
     try {
         const data = await response.json();
-        return data.detail || data.error || data.message || `${fallbackMessage}（HTTP ${response.status}）`;
+        const detail = formatErrorDetail(data.detail);
+        const errorText = typeof data.error === 'string' ? data.error.trim() : '';
+        const messageText = typeof data.message === 'string' ? data.message.trim() : '';
+        return detail || errorText || messageText || `${fallbackMessage}（HTTP ${response.status}）`;
     } catch {
         return `${fallbackMessage}（HTTP ${response.status}）`;
     }
