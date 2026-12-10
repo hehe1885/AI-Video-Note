@@ -80,7 +80,7 @@ Choose where to save notes. For Obsidian, configure note folders, attachment loc
 
 ### Desktop experience
 
-Windows system tray, optional startup with Windows, Chinese and English interfaces, light / dark / system themes, and keyboard access for common controls and dialogs. Updates preserve the workspace and existing startup preference. Uninstalling removes startup entries belonging to the current installation while retaining user data.
+Windows system tray, optional startup with Windows, Chinese and English interfaces, light / dark / system themes, and keyboard access for common controls and dialogs. Installing an update into the same folder preserves the workspace and existing startup preference. Uninstalling deletes the workspace inside the installation folder, including notes and settings. Custom folders outside the installation are preserved. Back up anything you need before uninstalling.
 
 ## Windows installer (recommended)
 
