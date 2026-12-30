@@ -1,14 +1,24 @@
-# 1.1.0
+# 1.2.0
 
-- 新增 4 档字幕 AI 校对模式切换（关闭 / 仅笔记 / 仅字幕 / 全部开启），灵活控制是否进行 AI 字幕复核。
-- 优化笔记生成、字幕校对、AI 截图规划/审核/裁剪、B 站多 P 字幕拉取、历史列表读取与公式渲染的并发调度与流水线并行，大幅提升整体处理速度且不损失生成质量。
-- 强化工作区目录隔离、DPAPI 凭据加解密与熵校验、Windows 保留文件名清洗及网络 Cookie 边界保护。
-- 修复长任务并发轮询竞态、Windows 日志锁死重复写入、GPU/CUDA 回退状态污染、字幕人工核对与中英文切换还原等大量稳定性问题。
+## Obsidian 导出
 
-- Added a 4-mode AI subtitle proofreading toggle (Off / Notes only / Transcripts only / Both) for flexible review control.
-- Parallelized note synthesis and hierarchical merging, subtitle review detection, AI screenshot planning/verification/cropping, multi-part Bilibili subtitle fetching, history index caching, and batch formula rendering for significant lossless speedups.
-- Hardened workspace isolation, DPAPI secret encryption and entropy validation, Windows reserved filename sanitization, and per-platform cookie boundaries.
-- Fixed concurrency polling races, Windows log-rollover duplication under file locks, GPU/CUDA fallback poisoning, transcript review UI glitches, and EN/ZH localization round-tripping.
+- 可跟随仓库的附件位置、Wiki 或 Markdown 链接语法及路径格式，也可手动设置。
+- 支持选择仓库、笔记和附件文件夹，并预览保存位置。
+- 修复多级笔记目录的截图引用，统一处理大小写、URL 编码及重复引用。笔记默认以标题命名，重名时才追加去重后缀。
+
+## 转写与安装
+
+- Whisper 支持自动检测、锁定中文或锁定英语。随包 CLI 新增视频编码和字幕校对模式参数。
+- Windows x64 安装包的语言选择窗口显示中英文提示。
+
+下载 `AI-Video-Note-1.2.0-Setup-x64.exe` 安装。可使用同名 `.sha256` 文件校验下载。
+
+## Changes in 1.2.0
+
+- Read Obsidian vault settings for attachments and links, with manual overrides and folder pickers.
+- Fix screenshot links in nested note folders and use the video title as the default filename.
+- Add Whisper language selection and CLI switches for video encoding and subtitle review.
+- Show bilingual language selection instructions in Windows Setup.
 
 ## 中文
 
