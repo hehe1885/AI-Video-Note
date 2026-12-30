@@ -49,11 +49,23 @@ def exported_files(workspace, task_id, manifest, result):
     note = result.get('obsidian_path')
     if note:
         note = Path(note).resolve()
+        recorded = result.get('obsidian_files')
         token = re.search(r'-([0-9a-f]{12}|[0-9a-f]{32})\.md$', note.name)
-        if token:
+        if isinstance(recorded, list) and note.suffix == '.md' and note in {Path(item).resolve() for item in recorded}:
+            inode = result.get('obsidian_note_inode')
+            # An overwrite publishes a new file at the same path. Only its owner
+            # should remove that note when cleaning up exported screenshots.
+            try:
+                if not inode or note.stat().st_ino == inode:
+                    paths.add(note)
+            except FileNotFoundError:
+                pass
+            paths.update(
+                path for item in recorded if re.fullmatch(r'video-[0-9a-f]{32}-\d+\.(?:jpg|jpeg|png|webp)',
+                                                          (path := Path(item).resolve()).name, re.I)
+            )
+        elif token:
             paths.add(note)
-            # New exports track the actual files. Older exports only have Markdown links.
-            recorded = result.get('obsidian_files')
             if isinstance(recorded, list):
                 images = [Path(item) for item in recorded]
             else:
@@ -71,18 +83,18 @@ def exported_files(workspace, task_id, manifest, result):
     return paths
 
 
-def unlink_exports(paths):
+def unlink_exports(paths, *, keep_folders=frozenset()):
     note_folders = {path.parent for path in paths if path.suffix == '.md' and path.name == path.parent.name + '.md'}
     for path in paths:
         path.unlink(missing_ok=True)
-        if path.parent.name.endswith("-assets"):
+        if path.parent.name.endswith("-assets") and path.parent not in keep_folders:
             try:
                 path.parent.rmdir()
             except OSError:
                 pass
 
     # Remove only empty export folders; never recurse into user-added files.
-    for folder in note_folders:
+    for folder in note_folders - keep_folders:
         try:
             folder.rmdir()
         except OSError:

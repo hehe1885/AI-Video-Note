@@ -119,7 +119,8 @@ const GLOBAL_PREF_KEYS = [
     'screenshot_density', 'timed_screenshots', 'vision_screenshots', 'auto_crop_screenshots',
     'video_resolution', 'video_encoding', 'video_download_directory', 'note_save_directory',
     'obsidian_tags', 'obsidian_callouts', 'obsidian_properties', 'obsidian_vault', 'obsidian_note_folder', 'obsidian_attachment_mode', 'obsidian_attachment_folder',
-    'whisper_model',
+    'obsidian_follow_config', 'obsidian_link_format', 'obsidian_use_markdown_links',
+    'whisper_model', 'whisper_language',
     'screenshot_interval',
     'include_screenshots',
     'use_gpu', 'gpu_backend',
@@ -155,7 +156,11 @@ function defaultPrefs() {
             obsidian_note_folder: '',
             obsidian_attachment_mode: 'note_subfolder',
             obsidian_attachment_folder: 'attachments',
+            obsidian_follow_config: true,
+            obsidian_link_format: 'relative',
+            obsidian_use_markdown_links: true,
             whisper_model: 'base',
+            whisper_language: 'auto',
             screenshot_density: '',
             video_resolution: '720',
             video_encoding: 'compatibility',
@@ -493,6 +498,7 @@ function applyPreferencesToForm() {
     // Templates may still contain a retired model even after preferences migrate.
     prefs.global.whisper_model = normalizeWhisperModel(prefs.global.whisper_model);
     byId('whisperModel').value = prefs.global.whisper_model;
+    byId('whisperLanguage').value = ['zh', 'en'].includes(prefs.global.whisper_language) ? prefs.global.whisper_language : 'auto';
     snapshotWhisperLabels();
     byId('screenshotDensity').value = ['none', 'few', 'medium', 'many'].includes(prefs.global.screenshot_density)
         ? prefs.global.screenshot_density : (prefs.global.include_screenshots === true ? 'medium' : 'none');
@@ -540,6 +546,10 @@ function applyPreferencesToForm() {
     byId('obsidianNoteFolder').value = prefs.global.obsidian_note_folder || '';
     byId('obsidianAttachmentMode').value = prefs.global.obsidian_attachment_mode || 'note_subfolder';
     byId('obsidianAttachmentFolder').value = prefs.global.obsidian_attachment_folder || 'attachments';
+    byId('obsidianFollowConfig').checked = prefs.global.obsidian_follow_config !== false;
+    byId('obsidianLinkFormat').value = ['shortest', 'absolute'].includes(prefs.global.obsidian_link_format)
+        ? prefs.global.obsidian_link_format : 'relative';
+    byId('obsidianLinkSyntax').value = prefs.global.obsidian_use_markdown_links === false ? 'wiki' : 'markdown';
     updateObsidianSettings();
     // 存过「最大」的旧偏好落到「质量」而不是被判成非法值退回 auto：
     // 这个 select 的值就是提交给后端的 reasoning_effort，静默变 auto 会改变实际档位
@@ -650,6 +660,9 @@ function renderNoteSaveLocation() {
     byId('chooseNoteDirectoryBtn').disabled = queueFull || submitting || noteDirectoryPickerBusy || byId('noteSaveDirectory').disabled;
     byId('resetNoteDirectoryBtn').disabled = queueFull || submitting || noteDirectoryPickerBusy || byId('noteSaveDirectory').disabled;
     byId('chooseNoteDirectoryBtn').textContent = tr(noteDirectoryPickerBusy ? '请在系统窗口中选择文件夹…' : '选择保存文件夹');
+    byId('chooseObsidianVaultBtn').disabled = queueFull || submitting || noteDirectoryPickerBusy || byId('obsidianVault').disabled;
+    byId('chooseObsidianNoteFolderBtn').disabled = queueFull || submitting || noteDirectoryPickerBusy || byId('obsidianNoteFolder').disabled;
+    byId('chooseObsidianAttachmentFolderBtn').disabled = queueFull || submitting || noteDirectoryPickerBusy || byId('obsidianAttachmentFolder').disabled;
 }
 
 function resetNoteSaveDirectory() {
@@ -683,24 +696,45 @@ async function exportAgentSkill() {
     }
 }
 
-async function chooseNoteSaveDirectory() {
+function obsidianFolderPickerScope(fieldId) {
+    if (fieldId === 'obsidianNoteFolder') return {vault: byId('obsidianVault').value.trim()};
+    if (fieldId !== 'obsidianAttachmentFolder') return {};
+    const mode = byId('obsidianAttachmentMode').value;
+    if (byId('obsidianFollowConfig').checked || !['note_subfolder', 'specified_folder'].includes(mode)) return null;
+    return {
+        vault: byId('obsidianVault').value.trim(),
+        base_folder: mode === 'note_subfolder' ? byId('obsidianNoteFolder').value.trim() : ''
+    };
+}
+
+async function chooseNoteSaveDirectory(fieldId = 'noteSaveDirectory') {
     const queueFull = typeof atConcurrentTaskLimit === 'function'
         ? atConcurrentTaskLimit()
         : (typeof isTaskActive !== 'undefined' && isTaskActive);
     const submitting = typeof isSubmitting !== 'undefined' && isSubmitting;
-    if (queueFull || submitting || noteDirectoryPickerBusy || byId('noteSaveDirectory').disabled) return;
+    const field = byId(fieldId);
+    if (queueFull || submitting || noteDirectoryPickerBusy || field.disabled) return;
+    const scope = obsidianFolderPickerScope(fieldId);
+    if (!scope) return;
+    if (scope.vault === '') {
+        showToast('请填写 Obsidian 仓库的完整路径', 'error');
+        return;
+    }
     noteDirectoryPickerBusy = true;
     renderNoteSaveLocation();
     try {
         // A person may spend several minutes in the system dialog: no fetch timeout.
         const response = await fetch(`${API_BASE}/note-directory/select`, {
             method: 'POST', headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({current_directory: byId('noteSaveDirectory').value,
+            body: JSON.stringify({current_directory: field.value.trim(), ...scope,
                 language: window.AIVideoNoteI18n?.language === 'en' ? 'en' : 'zh-CN'})
         });
         const result = await readResponse(response, '选择保存文件夹失败');
-        if (!result.cancelled && typeof result.directory === 'string' && result.directory) {
-            byId('noteSaveDirectory').value = result.directory;
+        const selected = scope.vault ? result.relative_directory : result.directory;
+        if (JSON.stringify(obsidianFolderPickerScope(fieldId)) !== JSON.stringify(scope)) return;
+        if (!result.cancelled && typeof selected === 'string' && (fieldId === 'obsidianNoteFolder' || selected)) {
+            field.value = selected;
+            if (fieldId !== 'noteSaveDirectory') updateObsidianSettings();
             persistGlobals();
         }
     } catch (error) {
@@ -729,7 +763,11 @@ function persistGlobals() {
     values.obsidian_note_folder = byId('obsidianNoteFolder').value.trim();
     values.obsidian_attachment_mode = byId('obsidianAttachmentMode').value;
     values.obsidian_attachment_folder = byId('obsidianAttachmentFolder').value.trim();
+    values.obsidian_follow_config = byId('obsidianFollowConfig').checked;
+    values.obsidian_link_format = byId('obsidianLinkFormat').value || 'relative';
+    values.obsidian_use_markdown_links = byId('obsidianLinkSyntax').value !== 'wiki';
     values.whisper_model = byId('whisperModel').value || values.whisper_model;
+    values.whisper_language = byId('whisperLanguage').value || 'auto';
     values.video_resolution = byId('videoResolution').value;
     const videoEncodingEl = byId('videoEncoding');
     if (videoEncodingEl && !videoEncodingEl.disabled) {
@@ -782,20 +820,24 @@ function bindPreferenceAutoSave() {
     bindListener('noteLanguage', 'change', () => { prefs.global.note_language = byId('noteLanguage').value; persistGlobals(); });
     bindListener('aiCommentary', 'change', persistGlobals);
     bindListener('summaryStyle', 'change', () => { updateObsidianSettings(); updateSummaryStyleHint(); });
-    ['obsidianVault', 'obsidianNoteFolder', 'obsidianAttachmentMode', 'obsidianAttachmentFolder'].forEach((id) => {
+    ['obsidianVault', 'obsidianNoteFolder', 'obsidianAttachmentFolder'].forEach((id) => {
         bindListener(id, 'change', () => { updateObsidianSettings(); persistGlobals(); });
-        if (id !== 'obsidianAttachmentMode') {
-            bindListener(id, 'input', () => { updateObsidianSettings(); schedulePersist(persistGlobals); });
-        }
+        bindListener(id, 'input', () => { updateObsidianSettings(); schedulePersist(persistGlobals); });
     });
-    ['obsidianTags', 'obsidianCallouts', 'obsidianProperties', 'timelineMode', 'sourceLinkPosition', 'textDetail', 'whisperModel', 'summaryStyle', 'reasoningEffort', 'screenshotDensity', 'videoResolution', 'useGpu']
+    ['obsidianFollowConfig', 'obsidianAttachmentMode'].forEach(id => {
+        bindListener(id, 'change', () => { updateObsidianSettings(); persistGlobals(); });
+    });
+    bindListener('chooseObsidianVaultBtn', 'click', () => chooseNoteSaveDirectory('obsidianVault'));
+    bindListener('chooseObsidianNoteFolderBtn', 'click', () => chooseNoteSaveDirectory('obsidianNoteFolder'));
+    bindListener('chooseObsidianAttachmentFolderBtn', 'click', () => chooseNoteSaveDirectory('obsidianAttachmentFolder'));
+    ['obsidianTags', 'obsidianCallouts', 'obsidianProperties', 'obsidianLinkFormat', 'obsidianLinkSyntax', 'timelineMode', 'sourceLinkPosition', 'textDetail', 'whisperModel', 'whisperLanguage', 'summaryStyle', 'reasoningEffort', 'screenshotDensity', 'videoResolution', 'useGpu']
         .forEach((id) => bindListener(id, 'change', persistGlobals));
     bindListener('useGpu', 'change', () => { updateGpuSettings(); persistGlobals(); refreshWhisperModelHints(); });
     bindListener('whisperModel', 'change', refreshGpuDetected);
     bindListener('processingMode', 'change', persistGlobals);
     bindListener('transcriptReviewMode', 'change', () => { applyOutputMode(); persistGlobals(); });
     bindListener('videoDownloadDirectory', 'change', persistGlobals);
-    bindListener('chooseNoteDirectoryBtn', 'click', chooseNoteSaveDirectory);
+    bindListener('chooseNoteDirectoryBtn', 'click', () => chooseNoteSaveDirectory());
     bindListener('exportSkillBtn', 'click', exportAgentSkill);
     bindListener('resetNoteDirectoryBtn', 'click', resetNoteSaveDirectory);
     bindListener('videoDownloadDirectory', 'input', () => schedulePersist(persistGlobals));

@@ -432,6 +432,8 @@ def build_extra_summarize_fields(args) -> dict:
         extra["timed_screenshots"] = True
     if getattr(args, "video_resolution", None):
         extra["video_resolution"] = args.video_resolution
+    if getattr(args, "video_encoding", None):
+        extra["video_encoding"] = args.video_encoding
     if getattr(args, "bilibili_pages", None):
         extra["bilibili_pages"] = parse_int_list(args.bilibili_pages, "--bilibili-pages")
     if getattr(args, "use_gpu", False):
@@ -775,6 +777,10 @@ def main() -> None:
     parser.add_argument("--base-url", default=None, help="custom 供应商的接口地址")
     parser.add_argument("--custom-model", default=None, help="custom 供应商的模型名")
     parser.add_argument("--whisper-model", default="base", help="本地转写模型（默认 base）")
+    parser.add_argument("--whisper-language", choices=["auto", "zh", "en"], default="auto",
+                        help="本地 Whisper 转写语种（默认自动检测）")
+    parser.add_argument("--transcript-review-mode", choices=["none", "note", "transcript", "both"],
+                        default="both", help="哪些输出需要 AI 核对字幕（默认两者都核对）")
     parser.add_argument("--use-gpu", action="store_true", help="启用显卡加速本地语音转写")
     parser.add_argument("--gpu-backend", choices=["auto", "cuda", "amd", "intel", "vulkan"], default=None)
     parser.add_argument("--include-screenshots", action="store_true", help="提取视频截图")
@@ -784,6 +790,8 @@ def main() -> None:
     parser.add_argument("--timed-screenshots", action="store_true", help="按固定时间间隔提取截图，替代 AI 选点")
     parser.add_argument("--screenshot-interval", type=int, default=30)
     parser.add_argument("--video-resolution", type=int, choices=[360, 480, 720, 1080], default=None, help="截图视频清晰度（默认 720）")
+    parser.add_argument("--video-encoding", choices=["compatibility", "size"], default=None,
+                        help="截图视频编码策略（默认兼容优先）")
     parser.add_argument("--format", "--note-format", dest="format", choices=NOTE_FORMATS, default=None, help="笔记导出格式（markdown/docx/pdf/enex/html/txt/png/json/obsidian）")
     parser.add_argument("--note-language", choices=NOTE_LANGUAGES, default=None, help="笔记语言：zh-CN 或 en")
     parser.add_argument("--text-detail", choices=TEXT_DETAILS, default=None, help="文字详略：brief/standard/detailed")
@@ -861,13 +869,16 @@ def main() -> None:
     print(f"[AI Video Note] 服务已连接：{base}")
 
     use_agent_mode = bool(args.review_agent or agent_note)
-    api_key = '' if use_agent_mode else resolve_api_key(args)
+    needs_api = not use_agent_mode and (
+        not transcript_only or args.transcript_review_mode in ("transcript", "both")
+    )
+    api_key = resolve_api_key(args) if needs_api else ''
     if api_key: remember_secret(api_key)
     llm_config = {'model_type': args.provider or 'deepseek'}
     if api_key: llm_config['api_key'] = api_key
     if args.base_url: llm_config['base_url'] = args.base_url
     if args.custom_model: llm_config['model'] = args.custom_model
-    if not use_agent_mode and not api_key and not args.provider:
+    if needs_api and not api_key and not args.provider:
         llm_config = pick_saved_channel(base) or llm_config
     source_path = Path(args.source)
     if transcript_only:
@@ -878,7 +889,7 @@ def main() -> None:
             "whisper_model": args.whisper_model,
             "generation_mode": 'agent' if args.review_agent else 'api',
             "agent_execution": 'manual',
-            "llm_config": {} if args.review_agent else llm_config,
+            "llm_config": llm_config if needs_api else {},
         }
         if args.bilibili_pages:
             payload["bilibili_pages"] = parse_int_list(args.bilibili_pages, "--bilibili-pages")
@@ -901,6 +912,9 @@ def main() -> None:
             payload["generation_mode"] = "agent"
             payload["agent_execution"] = "manual"
         payload.update(build_extra_summarize_fields(args))
+
+    payload["whisper_language"] = args.whisper_language
+    payload["transcript_review_mode"] = args.transcript_review_mode
 
     if source_path.is_file():
         payload["upload_task_id"] = upload_file(base, source_path)

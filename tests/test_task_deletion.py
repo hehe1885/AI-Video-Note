@@ -66,6 +66,11 @@ async def test_delete_completed_cleans_exports_without_touching_user_files(tmp_p
         main.tasks['finished']['result']['obsidian_files'] = list(map(str, owned))
         # Explicit ownership tracking still cleans images after a user edits the note.
         note.write_text('edited')
+    else:
+        # Historical exports shared a token between the note and each attachment.
+        attachment = next(path for path in owned if path.suffix == '.jpg')
+        note = note.rename(vault / f'note-{attachment.name.split("-")[1]}.md')
+        main.tasks['finished']['result']['obsidian_path'] = str(note)
     assert await main.delete_task('finished') == {'deleted': True}
     assert 'finished' not in main.tasks
     assert not directory.exists()
@@ -83,6 +88,32 @@ async def test_bulk_reports_running_and_missing_without_hiding_success(tmp_path,
     assert result['deleted'] == ['done']
     assert [item['task_id'] for item in result['failed']] == ['active', 'missing']
     assert (main.WORKSPACE_DIR / 'active').exists()
+
+
+def test_overwrite_moves_note_ownership_to_the_new_task(tmp_path):
+    frame = tmp_path / 'frame.jpg'
+    frame.write_bytes(b'image')
+    result = []
+    for overwrite in (False, True):
+        files, metadata = [], {}
+        note = obsidian_export.export_note('![图](frames/frame.jpg)', '标题', [frame], vault=str(tmp_path),
+            overwrite=overwrite, created_files=files, note_metadata=metadata)
+        result.append({**metadata, 'obsidian_path': str(note), 'obsidian_files': list(map(str, files))})
+    assert note not in exported_files(tmp_path, 'first', {}, result[0])
+    assert note in exported_files(tmp_path, 'second', {}, result[1])
+
+
+@pytest.mark.asyncio
+async def test_delete_title_named_note_preserves_its_empty_vault_folder(tmp_path, monkeypatch):
+    setup(tmp_path, monkeypatch)
+    vault = tmp_path / 'Title'
+    vault.mkdir()
+    files = []
+    note = obsidian_export.export_note('body', 'Title', [], vault=str(vault), created_files=files)
+    task('finished', result={'obsidian_path': str(note), 'obsidian_files': list(map(str, files))})
+    assert await main.delete_task('finished') == {'deleted': True}
+    assert not note.exists()
+    assert vault.is_dir()
 
 
 @pytest.mark.asyncio
@@ -145,7 +176,7 @@ async def test_shared_export_and_unrelated_manifest_path_are_preserved(tmp_path,
 async def test_cleanup_failure_keeps_task_for_retry(tmp_path, monkeypatch):
     setup(tmp_path, monkeypatch)
     task('locked')
-    def locked(*args): raise PermissionError('file in use')
+    def locked(*args, **kwargs): raise PermissionError('file in use')
     monkeypatch.setattr(main, 'unlink_exports', locked)
     with pytest.raises(HTTPException) as error: await main.delete_task('locked')
     assert error.value.status_code == 409

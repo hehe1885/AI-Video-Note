@@ -5,7 +5,7 @@ from urllib.parse import unquote
 import pytest
 from markdown_it import MarkdownIt
 from backend import main, obsidian_export, agent_queue, agent_auto
-from backend.note_markdown import normalize_bold_spacing, rewrite_frame_links
+from backend.note_markdown import normalize_bold_spacing, referenced_frame_names, rewrite_frame_links
 from backend.transcript import TranscriptSegment
 from backend.video_processor import SubtitleResult
 from tests.test_agent_auto import job
@@ -62,7 +62,7 @@ title: "**属性。**保留"
 def test_rewrite_known_frame_destinations_without_touching_examples(reference):
     body=f'![图 [细节]](<{reference}> "说明")\n\n`![图]({reference})`'
     fixed=rewrite_frame_links(body,{'frame 1(中文).jpg':'../picture/video-1.jpg'})
-    assert fixed.startswith('![图 [细节]](<../picture/video-1.jpg> "说明")')
+    assert fixed.startswith('![图 [细节]](../picture/video-1.jpg "说明")')
     assert fixed.endswith(f'`![图]({reference})`')
 
 
@@ -72,6 +72,25 @@ def test_image_reference_definitions_are_rewritten_but_plain_text_is_not():
     assert '[figure]: ../picture/video-1.jpg "caption"' in fixed
     assert '原文 frames/frame.jpg' in fixed
     assert '```md\n![图](frames/frame.jpg)\n```' in fixed
+
+
+def test_exported_image_filename_with_spaces_is_url_encoded():
+    assert rewrite_frame_links("![保留描述](frames/frame.jpg)", {
+        "frame.jpg": "../../picture/blue sky (1).jpg",
+    }) == "![保留描述](../../picture/blue%20sky%20%281%29.jpg)"
+
+
+def test_frame_references_with_inline_code_alt_and_multiline_destinations():
+    body = (
+        "![使用 `ISO`](\n  ./FRAMES/AI%20Frame.JPG\n)\n\n"
+        "![第二张][ref]\n\n[ref]:\n  frames/second.jpg\n\n"
+        "`![示例](frames/example.jpg)`"
+    )
+    assert referenced_frame_names(body) == {"ai frame.jpg", "ai%20frame.jpg", "second.jpg"}
+    fixed = rewrite_frame_links(body, {"AI Frame.jpg": "picture/first.jpg", "second.jpg": "picture/second.jpg"})
+    assert "](picture/first.jpg)" in fixed
+    assert "[ref]:\n  picture/second.jpg" in fixed
+    assert "frames/example.jpg" in fixed
 
 
 @pytest.mark.parametrize('mode', ['vault_root','note_folder','note_subfolder','specified_folder'])

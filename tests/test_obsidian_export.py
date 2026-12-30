@@ -1,5 +1,7 @@
+import json
 from pathlib import Path
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
+from uuid import UUID
 
 import pytest
 from fastapi.testclient import TestClient
@@ -7,6 +9,132 @@ from fastapi.testclient import TestClient
 from backend import main, obsidian_export
 from backend.transcript import TranscriptSegment
 from backend.video_processor import SubtitleResult, VideoProcessor
+
+
+def write_vault_config(vault, data):
+    path = vault / ".obsidian" / "app.json"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+
+@pytest.mark.parametrize("settings,mode,folder", [
+    ({}, "vault_root", ""),
+    ({"attachmentFolderPath": ""}, "vault_root", ""),
+    ({"attachmentFolderPath": "/"}, "vault_root", ""),
+    ({"attachmentFolderPath": "./"}, "note_folder", ""),
+    ({"attachmentFolderPath": "./attachments"}, "note_subfolder", "attachments"),
+    ({"attachmentFolderPath": "picture"}, "specified_folder", "picture"),
+    ({"attachmentFolderPath": "assets/img"}, "specified_folder", "assets/img"),
+])
+def test_detect_attachment_config(tmp_path, settings, mode, folder):
+    write_vault_config(tmp_path, settings)
+    response = TestClient(main.app).post("/api/obsidian/detect-config", json={
+        "vault": str(tmp_path), "note_folder": "摄影教程/色彩基础",
+    })
+    assert response.status_code == 200, response.text
+    detected = response.json()
+    assert detected["config_loaded"]
+    assert (detected["attachment_mode"], detected["attachment_folder"]) == (mode, folder)
+    notes = tmp_path / "摄影教程/色彩基础"
+    assert Path(detected["note_directory"]) == notes
+    parent = notes if mode in {"note_folder", "note_subfolder"} else tmp_path
+    assert Path(detected["attachment_directory"]) == parent / folder
+    assert not notes.exists()
+
+
+@pytest.mark.parametrize("contents,loaded", [
+    (None, False), ("{}", True), ("{broken", False), ("[]", False),
+    ('{"attachmentFolderPath":42,"newLinkFormat":[],"useMarkdownLinks":"true"}', True),
+])
+def test_vault_defaults_on_missing_or_invalid_config(tmp_path, contents, loaded):
+    if contents is not None:
+        (tmp_path / ".obsidian").mkdir()
+        (tmp_path / ".obsidian/app.json").write_text(contents, encoding="utf-8")
+    folders, config = obsidian_export.resolve_export(str(tmp_path), follow_obsidian_config=True)
+    assert folders == (tmp_path, tmp_path, tmp_path)
+    assert config == obsidian_export.VaultConfig(config_loaded=loaded)
+
+
+@pytest.mark.parametrize("attachment,folder", [
+    ("/", ""),
+    ("./", "摄影教程/色彩基础"),
+    ("./screen shots", "摄影教程/色彩基础/screen shots"),
+    ("assets/screen shots", "assets/screen shots"),
+])
+@pytest.mark.parametrize("link_format", ["shortest", "absolute", "relative"])
+@pytest.mark.parametrize("markdown", [False, True])
+def test_all_vault_settings_combinations(tmp_path, attachment, folder, link_format, markdown):
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    note_folder = "摄影教程/色彩基础"
+    write_vault_config(vault, {
+        "attachmentFolderPath": attachment, "newLinkFormat": link_format, "useMarkdownLinks": markdown,
+    })
+    frame = tmp_path / "AI frame (青山).jpg"
+    frame.write_bytes(b"image")
+    content = (
+        "![青山](<./frames/AI frame (青山).jpg>)\n\n"
+        "![重复](FRAMES/ai%20frame%20%28%e9%9d%92%e5%b1%b1%29.JPG)\n\n"
+        "![参考][frame]\n\n[frame]: images/AI%20frame%20%28%E9%9D%92%E5%B1%B1%29.jpg\n\n"
+        "![[frames/AI frame (青山).jpg|320]]"
+    )
+    warnings = []
+    note = obsidian_export.export_note(content, "青山", [frame], vault=str(vault),
+        note_folder=note_folder, follow_obsidian_config=True, warnings=warnings)
+    assert note == vault / note_folder / "青山.md"
+    image, = (vault / folder).glob("video-*.jpg")
+    assert image.read_bytes() == b"image"
+    paths = {
+        "shortest": image.name,
+        "absolute": image.relative_to(vault).as_posix(),
+        "relative": {
+            "/": "../../" + image.name, "./": image.name, "./screen shots": "screen shots/" + image.name,
+            "assets/screen shots": "../../assets/screen shots/" + image.name,
+        }[attachment],
+    }
+    saved = note.read_text(encoding="utf-8")
+    assert not warnings
+    assert "frames/" not in saved.lower() and "images/" not in saved.lower()
+    if markdown:
+        url = quote(paths[link_format], safe="/")
+        assert f"![青山]({url})" in saved
+        assert f"![重复]({url})" in saved
+        assert f"[frame]: {url}" in saved
+    else:
+        assert saved.count(f"![[{paths[link_format]}]]") == 4
+        assert "|320" not in saved
+
+
+@pytest.mark.parametrize("markdown", [True, False])
+def test_shortest_falls_back_to_vault_path_if_name_is_in_use(tmp_path, monkeypatch, markdown):
+    token = UUID(int=1)
+    monkeypatch.setattr(obsidian_export.uuid, "uuid4", lambda: token)
+    image_name = f"video-{token.hex}-1.jpg"
+    (tmp_path / image_name.upper()).write_bytes(b"other")
+    source = tmp_path / "frame.jpg"
+    source.write_bytes(b"image")
+    note = obsidian_export.export_note("![图](frames/frame.jpg)", "note", [source], vault=str(tmp_path),
+        attachment_mode="specified_folder", attachment_folder="picture", link_format="shortest",
+        use_markdown_links=markdown)
+    link = f"![图](picture/{image_name})" if markdown else f"![[picture/{image_name}]]"
+    assert note.read_text(encoding="utf-8") == link
+
+
+def test_title_first_then_deduplicate_or_explicitly_overwrite(tmp_path):
+    first = obsidian_export.export_note("first", "clean title", [], vault=str(tmp_path))
+    assert first.name == "clean title.md"
+    second = obsidian_export.export_note("second", "clean title", [], vault=str(tmp_path))
+    assert second != first and second.stem.startswith("clean title-")
+    assert first.read_text(encoding="utf-8") == "first"
+    assert obsidian_export.export_note("third", "clean title", [], vault=str(tmp_path), overwrite=True) == first
+    assert first.read_text(encoding="utf-8") == "third"
+
+
+def test_missing_screenshot_link_is_reported(tmp_path):
+    warnings = []
+    obsidian_export.export_note("![图](./FRAMES/missing%20frame.jpg)", "note", [],
+                               vault=str(tmp_path), warnings=warnings)
+    assert len(warnings) == 1 and "missing%20frame.jpg" in warnings[0]
 
 
 @pytest.mark.parametrize("mode,expected", [
@@ -74,7 +202,7 @@ def test_invalid_obsidian_settings_rejected_before_task_creation(monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("attachment_mode", ["vault_root", "note_folder", "note_subfolder", "specified_folder"])
+@pytest.mark.parametrize("attachment_mode", ["vault_root", "note_folder", "note_subfolder", "specified_folder", "follow"])
 @pytest.mark.parametrize("style", ["obsidian", "learning"])
 @pytest.mark.parametrize("properties", [True, False])
 async def test_generated_obsidian_note_uses_custom_prompt_and_saves_to_vault(tmp_path, monkeypatch, attachment_mode, style, properties):
@@ -82,6 +210,14 @@ async def test_generated_obsidian_note_uses_custom_prompt_and_saves_to_vault(tmp
     workspace.mkdir()
     vault = tmp_path / "vault"
     vault.mkdir()
+    obsidian = {"vault": str(vault), "note_folder": "视频"}
+    if attachment_mode == "follow":
+        write_vault_config(vault, {
+            "attachmentFolderPath": "picture", "newLinkFormat": "relative", "useMarkdownLinks": True,
+        })
+        obsidian["follow_obsidian_config"] = True
+    else:
+        obsidian["attachment_mode"] = attachment_mode
     processor = VideoProcessor(workspace)
     received = {}
     frame = workspace / "test-obsidian" / "frames" / "frame.png"
@@ -125,7 +261,7 @@ async def test_generated_obsidian_note_uses_custom_prompt_and_saves_to_vault(tmp
     (workspace / "test-obsidian").mkdir()
     request = main.SummarizeRequest(video_url="https://www.youtube.com/watch?v=abc",
         summary_style=style, custom_prompt="添加复习问题", include_screenshots=True, obsidian_properties=properties,
-        obsidian={"vault": str(vault), "note_folder": "视频", "attachment_mode": attachment_mode},
+        obsidian=obsidian,
         llm_config={"api_key": "fake-test-key"})
     await main.process_video_task("test-obsidian", request)
     task = main.tasks["test-obsidian"]
@@ -145,6 +281,8 @@ async def test_generated_obsidian_note_uses_custom_prompt_and_saves_to_vault(tmp
     image_ref = saved.split("![截图 · 00:02](", 1)[1].split(")", 1)[0]
     copied = (path.parent / unquote(image_ref)).resolve()
     assert copied.is_relative_to(vault)
+    if attachment_mode == "follow":
+        assert copied.parent == vault / "picture"
     assert copied.read_bytes() == b"screenshot"
     frame.unlink()
     assert copied.is_file()

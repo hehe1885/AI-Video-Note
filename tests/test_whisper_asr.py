@@ -668,15 +668,17 @@ def test_english_model_repository_is_retired(size):
 
 
 @pytest.mark.parametrize("multilingual", [True, False])
-def test_language_switching_and_original_language(multilingual):
+@pytest.mark.parametrize("language", ["auto", "zh", "en"])
+def test_language_switching_and_original_language(multilingual, language):
     captured = {}
     class Model:
         model = types.SimpleNamespace(is_multilingual=multilingual)
         def transcribe(self, path, **kwargs):
             captured.update(kwargs)
             return [], None
-    WhisperTranscriber._run_model(Model(), Path("audio.wav"), None, "cpu")
-    assert captured["multilingual"] is multilingual
+    WhisperTranscriber._run_model(Model(), Path("audio.wav"), None, "cpu", language=language)
+    assert captured["multilingual"] is (multilingual and language == "auto")
+    assert captured.get("language", "auto") == language
     assert captured["task"] == "transcribe"
 
 

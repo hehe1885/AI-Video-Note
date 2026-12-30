@@ -19,6 +19,7 @@ import urllib.request
 import uuid
 import zipfile
 from collections import deque
+from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
@@ -168,7 +169,7 @@ NOTE_IMAGE_REF_RE = re.compile(
     rf"(!\[[^\]]*\]\()(?:\./)?(?:{FRAMES_DIR_NAME}|images)/([^)]+)\)"
 )
 
-app = FastAPI(title="AI Video Note API", version="1.1.0")
+app = FastAPI(title="AI Video Note API", version="1.2.0")
 detailed_logs.startup(WORKSPACE_DIR, app.version)
 
 
@@ -405,6 +406,7 @@ async def run_transcription(
     gpu_backend: str = "cuda",
     waiting_callback: Any = None,
     ready_callback: Any = None,
+    language: str = "auto",
 ) -> dict:
     """转写入口：打包版交给工人子进程，源码版在原进程里跑，并通过 asr_slots 序列化本地硬件负载。
 
@@ -429,11 +431,13 @@ async def run_transcription(
         if waited and callable(ready_callback):
             ready_callback()
         options = {"gpu_backend": gpu_backend} if use_gpu and gpu_backend != "cuda" else {}
+        if language != "auto":
+            options["language"] = language
         if use_gpu and gpu_backend == 'auto':
             # Resolve once in the server, reusing the same probe result as the UI.
             options['resolved_backend'] = await resolve_backend('auto', model_name)
             asr_diagnostics.emit(f"自动选择识别后端：{options['resolved_backend'].upper()}（主进程确认）")
-        if asr_process.use_child_process() or options or os.environ.get("AI_VIDEO_NOTE_MANAGED_SERVER") == "1" or browser_sessions.on_empty is not None:
+        if asr_process.use_child_process() or "gpu_backend" in options or os.environ.get("AI_VIDEO_NOTE_MANAGED_SERVER") == "1" or browser_sessions.on_empty is not None:
             operation = asr_process.run_in_child(
                 media_path, model_name, use_gpu, title, cancel_event, progress_callback, **options
             )
@@ -457,17 +461,17 @@ async def run_transcription(
             asr_slots.release()
 
 
-async def _vulkan_or_cpu(media_path, model_name, backend, title, cancel_event, progress_callback):
+async def _vulkan_or_cpu(media_path, model_name, backend, title, cancel_event, progress_callback, **language_options):
     try:
         return await whisper_vulkan.transcribe(WHISPER_CACHE_DIR, media_path, model_name,
-            backend, title, cancel_event, progress_callback)
+            backend, title, cancel_event, progress_callback, **language_options)
     except (RuntimeError, OSError) as error:
         if cancel_event is not None and cancel_event.is_set():
             raise asyncio.CancelledError("转写已取消") from error
         message = f"Vulkan 加速未能启动，准备使用 CPU；请检查运行库和显卡驱动：{error}"
         asr_diagnostics.emit(message)
         result = await transcriber.transcribe(media_path, model_name, False,
-            initial_prompt=title, cancel_event=cancel_event, progress_callback=progress_callback)
+            initial_prompt=title, cancel_event=cancel_event, progress_callback=progress_callback, **language_options)
         result["fallback_note"] = f"Vulkan 加速未能启动，已使用 CPU；请检查运行库和显卡驱动：{error}"
         return result
 
@@ -481,12 +485,14 @@ async def run_transcription_local(
     progress_callback: Any = None,
     gpu_backend: str = "cuda",
     resolved_backend: str | None = None,
+    language: str = "auto",
 ) -> dict:
     """按所选模型路由转写引擎：paraformer-zh 走 sherpa-onnx，其余走 faster-whisper。
 
     progress_callback(已转写秒数, 总秒数) 仅 whisper 路径支持（paraformer
     一次性出结果，且 RTF ≈ 0.05 本来就不需要心跳）。
     """
+    language_options = {"language": language} if language != "auto" else {}
     if use_gpu and gpu_backend == "auto":
         effective = resolved_backend or await resolve_backend("auto", model_name)
         if effective == "cuda":
@@ -494,27 +500,31 @@ async def run_transcription_local(
             try:
                 return await transcriber.transcribe(media_path, model_name, True,
                     initial_prompt=title, cancel_event=cancel_event, progress_callback=progress_callback,
-                    allow_cpu_fallback=False)
+                    allow_cpu_fallback=False, **language_options)
             except CudaUnavailableError as exc:
                 if cancel_event is not None and cancel_event.is_set():
                     raise asyncio.CancelledError("转写已取消") from exc
                 if model_name in whisper_vulkan.MODELS:
                     message = f"CUDA 不可用，自动改用 Vulkan：{exc}"
                     asr_diagnostics.emit(message)
-                    result = await _vulkan_or_cpu(media_path, model_name, "vulkan", title, cancel_event, progress_callback)
+                    result = await _vulkan_or_cpu(media_path, model_name, "vulkan", title, cancel_event,
+                                                  progress_callback, **language_options)
                     result["fallback_note"] = message + (f"；{result['fallback_note']}" if result.get("fallback_note") else "")
                     return result
                 asr_diagnostics.emit(f"CUDA 不可用，准备使用 CPU：{exc}")
                 result = await transcriber.transcribe(media_path, model_name, False,
-                    initial_prompt=title, cancel_event=cancel_event, progress_callback=progress_callback)
+                    initial_prompt=title, cancel_event=cancel_event, progress_callback=progress_callback, **language_options)
                 result["fallback_note"] = f"CUDA 不可用，此中文模型暂不支持 Vulkan，已使用 CPU：{exc}"
                 return result
         if effective == "cpu":
             asr_diagnostics.emit('自动选择 CPU：该模型仅支持 CPU' if model_name == 'paraformer-zh' else '自动选择 CPU：未检测到可用的 GPU 后端')
-            return await run_transcription_local(media_path, model_name, False, title, cancel_event, progress_callback)
-        return await _vulkan_or_cpu(media_path, model_name, effective, title, cancel_event, progress_callback)
+            return await run_transcription_local(media_path, model_name, False, title, cancel_event,
+                                                 progress_callback, **language_options)
+        return await _vulkan_or_cpu(media_path, model_name, effective, title, cancel_event,
+                                    progress_callback, **language_options)
     if use_gpu and gpu_backend != "cuda":
-        return await whisper_vulkan.transcribe(WHISPER_CACHE_DIR, media_path, model_name, gpu_backend, title, cancel_event, progress_callback)
+        return await whisper_vulkan.transcribe(WHISPER_CACHE_DIR, media_path, model_name, gpu_backend, title,
+                                                cancel_event, progress_callback, **language_options)
     if model_name == "paraformer-zh":
         return await paraformer_transcriber.transcribe(
             media_path, model_name, use_gpu, initial_prompt=title, cancel_event=cancel_event
@@ -526,6 +536,7 @@ async def run_transcription_local(
         initial_prompt=title,
         cancel_event=cancel_event,
         progress_callback=progress_callback,
+        **language_options,
     )
 
 
@@ -628,11 +639,18 @@ class LLMConfig(BaseModel):
     custom_model_name: str | None = None
 
 
-class ObsidianExportPayload(BaseModel):
+class ObsidianVaultSelection(BaseModel):
     vault: str = Field(max_length=4096)
     note_folder: str = Field(default="", max_length=1024)
-    attachment_mode: Literal["vault_root", "note_folder", "note_subfolder", "specified_folder"] = "note_subfolder"
+
+
+class ObsidianExportPayload(ObsidianVaultSelection):
+    attachment_mode: obsidian_export.AttachmentMode = "note_subfolder"
     attachment_folder: str = Field(default="attachments", max_length=1024)
+    follow_obsidian_config: bool = False
+    link_format: obsidian_export.LinkFormat | None = None
+    use_markdown_links: bool | None = None
+    overwrite: bool = False
 
 
 class SummarizeRequest(AgentModelSettings):
@@ -682,6 +700,7 @@ class SummarizeRequest(AgentModelSettings):
     video_encoding: Literal['compatibility','size'] = 'compatibility'
     video_download_directory: str = Field(default="", max_length=2048)
     whisper_model: str = "base"
+    whisper_language: Literal["auto", "zh", "en"] = "auto"
     use_gpu: bool = False
     gpu_backend: Literal["auto", "cuda", "amd", "intel", "vulkan"] = "cuda"
     # B 站分 P 显式选择（页码从 1 起）；None/空 = 按 URL ?p=N 规则（缺省全部）
@@ -708,6 +727,7 @@ class TranscribeRequest(AgentModelSettings):
     processing_mode: Literal["reuse", "restart"] = "reuse"
     prefer_subtitles: bool = True
     whisper_model: str = "base"
+    whisper_language: Literal["auto", "zh", "en"] = "auto"
     use_gpu: bool = False
     gpu_backend: Literal["auto", "cuda", "amd", "intel", "vulkan"] = "cuda"
     # B 站分 P 显式选择（页码从 1 起）；None/空 = 按 URL ?p=N 规则（缺省全部）
@@ -826,7 +846,8 @@ def source_url_from_task(task_dir: Path) -> str | None:
     return None
 
 
-def find_reusable_task(source_url: str, bilibili_pages: list[int] | None = None) -> str | None:
+def find_reusable_task(source_url: str, bilibili_pages: list[int] | None = None,
+                       whisper_language: str = "auto") -> str | None:
     normalized_source = normalize_source_url(source_url)
     candidates = sorted(
         (path for path in task_storage.directories(WORKSPACE_DIR) if path.is_dir()),
@@ -839,9 +860,10 @@ def find_reusable_task(source_url: str, bilibili_pages: list[int] | None = None)
         if not (candidate / "transcript.json").is_file():
             continue
         existing_source = source_url_from_task(candidate)
+        manifest = task_storage.read_manifest(candidate)
         if (existing_source and normalize_source_url(existing_source) == normalized_source
-                and bilibili_pages_match(source_url, bilibili_pages, existing_source,
-                                         task_storage.read_manifest(candidate))):
+                and manifest.get("whisper_language", "auto") == whisper_language
+                and bilibili_pages_match(source_url, bilibili_pages, existing_source, manifest)):
             return candidate.name
     return None
 
@@ -1014,6 +1036,7 @@ def write_task_manifest(
         "generation_action": request.generation_action,
         "output": request.output,
         "transcript_review_mode": request.transcript_review_mode,
+        "whisper_language": request.whisper_language,
         # 纯转录任务也进入网页历史，可以查看与下载字幕稿。
         "origin": origin,
         "summary_style": request.summary_style,
@@ -1075,7 +1098,7 @@ async def submit_video_task(
         if request.obsidian is None:
             raise HTTPException(status_code=422, detail="请填写 Obsidian 仓库和保存设置")
         try:
-            obsidian_export.resolve_folders(**request.obsidian.model_dump())
+            await asyncio.to_thread(obsidian_export.resolve_export, **request.obsidian.model_dump(exclude={"overwrite"}))
         except (OSError, ValueError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
     if request.whisper_model not in ASR_MODELS:
@@ -1154,7 +1177,7 @@ async def submit_video_task(
                                                     previous_source, previous_manifest)):
                     reused_task_id = None
         if not reused_task_id and request.video_url:
-            reused_task_id = find_reusable_task(request.video_url, request.bilibili_pages)
+            reused_task_id = find_reusable_task(request.video_url, request.bilibili_pages, request.whisper_language)
 
     if reused_task_id and tasks.get(reused_task_id, {}).get("_deleting"):
         raise HTTPException(status_code=409, detail="该任务正在删除，请稍后重试")
@@ -1743,21 +1766,71 @@ async def health_check() -> dict[str, Any]:
 class NoteDirectorySelection(BaseModel):
     current_directory: str = Field(default="", max_length=2048)
     language: Literal["zh-CN", "en"] = "zh-CN"
+    vault: str | None = Field(default=None, max_length=4096)
+    base_folder: str | None = Field(default=None, max_length=1024)
+
+
+@app.post("/api/obsidian/detect-config")
+async def detect_obsidian_config(request: ObsidianVaultSelection) -> dict[str, Any]:
+    try:
+        (_, notes, images), config = await asyncio.to_thread(
+            obsidian_export.resolve_export, **request.model_dump(), follow_obsidian_config=True,
+        )
+    except (OSError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {**asdict(config), "note_directory": str(notes), "attachment_directory": str(images)}
 
 
 @app.post("/api/note-directory/select")
 async def select_note_directory(request: NoteDirectorySelection) -> dict[str, Any]:
     from . import folder_picker
+    current_directory = request.current_directory
+    default_directory = WORKSPACE_DIR / "notes"
+    relative_root = None
+    picking_attachment = request.base_folder is not None
+    if picking_attachment and request.vault is None:
+        raise HTTPException(status_code=422, detail="请填写 Obsidian 仓库的完整路径")
+    if request.vault is not None:
+        try:
+            _, relative_root, _ = await asyncio.to_thread(
+                obsidian_export.resolve_folders, request.vault, request.base_folder or "", "vault_root", "",
+            )
+        except (OSError, ValueError) as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+        if picking_attachment and not relative_root.is_dir():
+            raise HTTPException(status_code=422, detail="笔记文件夹尚未创建，请手动填写附件子文件夹")
+        default_directory = relative_root
+        try:
+            _, initial_folder, _ = await asyncio.to_thread(
+                obsidian_export.resolve_folders, str(relative_root), current_directory, "vault_root", "",
+            )
+            current_directory = str(initial_folder)
+        except (OSError, ValueError):
+            current_directory = str(relative_root)
+    picker_options = {}
+    if picking_attachment:
+        picker_options["title"] = "Choose attachment folder" if request.language == "en" else "选择附件文件夹"
     try:
         directory = await asyncio.to_thread(
-            folder_picker.choose_directory, request.current_directory,
-            default_directory=str(WORKSPACE_DIR / "notes"), language=request.language,
+            folder_picker.choose_directory, current_directory,
+            default_directory=str(default_directory), language=request.language, **picker_options,
         )
     except folder_picker.PickerBusyError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     except Exception as error:
         raise HTTPException(status_code=503, detail="无法打开文件夹选择窗口，请确认软件运行在有桌面的电脑上。") from error
-    return {"directory": directory, "cancelled": not bool(directory)}
+    result = {"directory": directory, "cancelled": not bool(directory)}
+    if relative_root is not None and directory:
+        try:
+            relative = Path(directory).relative_to(relative_root)
+        except ValueError as error:
+            detail = ("请选择起始目录下的附件文件夹" if picking_attachment
+                      else "请选择 Obsidian 仓库内的笔记文件夹")
+            raise HTTPException(status_code=422, detail=detail) from error
+        if picking_attachment and not relative.parts:
+            raise HTTPException(status_code=422, detail="请选择起始目录下的附件文件夹")
+        result["relative_directory"] = relative.as_posix() if relative.parts else ""
+    return result
 
 
 @app.post("/api/skill/export")
@@ -2281,7 +2354,10 @@ async def delete_task(task_id: str) -> dict[str, bool]:
         exports -= exported_files(WORKSPACE_DIR, other_id, other_manifest, other_result)
     tasks[task_id]["_deleting"] = True
     try:
-        unlink_exports(exports | videos)
+        vault_paths = result.get("obsidian_files") or []
+        if result.get("obsidian_path"):
+            vault_paths = [*vault_paths, result["obsidian_path"]]
+        unlink_exports(exports | videos, keep_folders={Path(path).resolve().parent for path in vault_paths})
         remove_file_entries(WORKSPACE_DIR, "video", videos)
         await video_processor.cleanup(task_id)
     except OSError as exc:

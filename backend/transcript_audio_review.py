@@ -27,8 +27,10 @@ async def check_audio(runtime, task_id, revision, item, segments, complete):
         clip = await prepare_clip(runtime, task_id, revision,
                                   {**item, 'id': item['id'] + '-context', 'start': left, 'end': right})
     # Short CPU recognition is portable and uses only an existing local model.
+    language = options.get('whisper_language', 'auto')
+    language_options = {'language': language} if language != 'auto' else {}
     async with activity(runtime, task_id, '识别存疑音频', waiting='正在进行本机语音识别'):
-        result = await runtime.run_transcription(clip, model, False, None, task.get('_cancel_event'))
+        result = await runtime.run_transcription(clip, model, False, None, task.get('_cancel_event'), **language_options)
     runtime.raise_if_cancel_requested(task)
     heard = ' '.join(segment.text.strip() for segment in result.get('segments', []) if segment.text.strip())
     if not heard:

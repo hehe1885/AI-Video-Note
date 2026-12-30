@@ -115,6 +115,7 @@ async def run_in_child(
     progress_callback: Callable[[float, float], None] | None = None,
     gpu_backend: str = "cuda",
     resolved_backend: str | None = None,
+    language: str = "auto",
 ) -> dict[str, Any]:
     """在工人进程里转写一个文件，事件照原样回传给主程序的回调。"""
     job = {
@@ -128,6 +129,8 @@ async def run_in_child(
         job["gpu_backend"] = gpu_backend
     if resolved_backend is not None:
         job['resolved_backend'] = resolved_backend
+    if language != "auto":
+        job["language"] = language
     process = await asyncio.create_subprocess_exec(
         *child_command(),
         cwd=Path(sys.executable).resolve().parent if getattr(sys,"frozen",False) else Path(__file__).resolve().parent.parent,
@@ -355,6 +358,7 @@ def child_main() -> int:
                     report,
                     **({"gpu_backend": job["gpu_backend"]} if job.get("gpu_backend") else {}),
                     **({"resolved_backend": job['resolved_backend']} if job.get('resolved_backend') else {}),
+                    **({"language": job["language"]} if job.get("language") else {}),
                 )
             )
     except (TranscriptionCancelledError, asyncio.CancelledError):

@@ -15,6 +15,7 @@ async def archive_outputs(runtime, task_id, title, content, *, note_format="mark
 
     def render():
         files, obsidian_files, warnings, logs = [], [], [], []
+        obsidian_metadata = {}
         archived = obsidian_path = None
         label = "转录稿" if transcript else "笔记"
         try:
@@ -33,10 +34,13 @@ async def archive_outputs(runtime, task_id, title, content, *, note_format="mark
             warnings.append(f"{label}自动保存失败：{detail}。正文已保留，可使用下载按钮重试导出。")
         if obsidian is not None:
             try:
+                link_warnings = []
                 obsidian_path = runtime.obsidian_export.export_note(
                     content, runtime._safe_filename(title), list(screenshots),
-                    created_files=obsidian_files, **obsidian,
+                    created_files=obsidian_files, warnings=link_warnings, note_metadata=obsidian_metadata,
+                    **obsidian,
                 )
+                logs.extend(runtime.redact_secrets(warning, secret) for warning in link_warnings)
                 logs.append(f"Obsidian 笔记与附件已保存：{obsidian_path}")
             except Exception as exc:
                 detail = runtime.redact_secrets(str(exc), secret)
@@ -46,6 +50,7 @@ async def archive_outputs(runtime, task_id, title, content, *, note_format="mark
             "note_export_files": [str(path) for path in files],
             "obsidian_path": str(obsidian_path) if obsidian_path else None,
             "obsidian_files": [str(path) for path in obsidian_files],
+            **obsidian_metadata,
             "export_status": "failed" if warnings else "completed",
             "export_warning": "\n".join(warnings) or None,
         }, logs

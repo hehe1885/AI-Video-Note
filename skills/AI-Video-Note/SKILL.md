@@ -38,6 +38,9 @@ description: Generate structured, timestamped notes from videos (Bilibili, Douyi
 - `--screenshot-density`：`none` / `few` / `medium` / `many`
 - `--vision-screenshots`：开启视觉核对（每个时间点提取多张候选帧，供你读取本地图片筛选）
 - `--auto-crop-screenshots`：开启保守区域裁剪（自动同时开启视觉核对）
+- `--video-encoding {compatibility,size}`：截图视频编码策略，默认兼容优先。
+- `--transcript-review-mode {none,note,transcript,both}`：选择需要校对字幕的输出，默认两种输出都校对。
+- `--whisper-language {auto,zh,en}`：本地 Whisper 转写语种，默认自动检测。
 - 其他可选：`--timed-screenshots`、`--screenshot-interval 30`、`--video-resolution {360,480,720,1080}`、`--note-language {zh-CN,en}`、`--text-detail {brief,standard,detailed}`、`--timeline-mode {none,heading,paragraph_start,paragraph_end,all}`、`--source-link-position {none,start,end}`、`--ai-commentary-position {none,start,end}`、`--custom-prompt "..."`、`--save-dir "<绝对路径>"`、`--obsidian-vault "<绝对路径>"`、`--bilibili-pages 1,2`
 
 ```bash

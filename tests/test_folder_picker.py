@@ -52,3 +52,61 @@ async def test_selection_api_cancel_success_and_errors(tmp_path,monkeypatch):
         monkeypatch.setattr(folder_picker,"choose_directory",fail)
         with pytest.raises(HTTPException) as info:await main.select_note_directory(main.NoteDirectorySelection())
         assert info.value.status_code==status
+
+
+@pytest.mark.parametrize("selection", ["subfolder", "root", "outside", "cancel"])
+async def test_select_obsidian_note_folder_relative_to_vault(tmp_path, monkeypatch, selection):
+    vault = tmp_path / "仓库"
+    notes = vault / "摄影教程" / "色彩基础"
+    notes.mkdir(parents=True)
+    outside = tmp_path / "仓库备份"
+    outside.mkdir()
+    directories = {"subfolder": str(notes), "root": str(vault), "outside": str(outside), "cancel": ""}
+    events = fake_tk(monkeypatch, directories[selection])
+    request = main.NoteDirectorySelection(vault=str(vault), current_directory="摄影教程/色彩基础")
+
+    if selection == "outside":
+        with pytest.raises(HTTPException) as error:
+            await main.select_note_directory(request)
+        assert error.value.status_code == 422
+    else:
+        result = await main.select_note_directory(request)
+        assert result["cancelled"] == (selection == "cancel")
+        if selection == "cancel":
+            assert "relative_directory" not in result
+        else:
+            assert result["relative_directory"] == ("摄影教程/色彩基础" if selection == "subfolder" else "")
+    assert events[-2]["initialdir"] == str(notes)
+
+
+async def test_obsidian_picker_falls_back_to_vault_for_invalid_initial_folder(tmp_path, monkeypatch):
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    events = fake_tk(monkeypatch, "")
+    await main.select_note_directory(main.NoteDirectorySelection(vault=str(vault), current_directory="../outside"))
+    assert events[-2]["initialdir"] == str(vault)
+
+
+@pytest.mark.parametrize("relative_to_note", [False, True])
+@pytest.mark.parametrize("selection", ["inside", "base", "outside"])
+async def test_select_obsidian_attachment_folder(tmp_path, monkeypatch, relative_to_note, selection):
+    vault = tmp_path / "vault"
+    notes = vault / "notes"
+    base = notes if relative_to_note else vault
+    attachment = base / "图片" / "照片"
+    attachment.mkdir(parents=True)
+    outside = vault / "shared" if relative_to_note else tmp_path / "elsewhere"
+    outside.mkdir()
+    paths = {"inside": attachment, "base": base, "outside": outside}
+    events = fake_tk(monkeypatch, str(paths[selection]))
+    request = main.NoteDirectorySelection(vault=str(vault), base_folder="notes" if relative_to_note else "")
+
+    if selection == "inside":
+        result = await main.select_note_directory(request)
+        assert result["relative_directory"] == "图片/照片"
+    else:
+        with pytest.raises(HTTPException) as error:
+            await main.select_note_directory(request)
+        assert error.value.status_code == 422
+    assert events[-2]["initialdir"] == str(base)
+    assert events[-2]["title"] == "选择附件文件夹"

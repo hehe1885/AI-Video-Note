@@ -116,6 +116,7 @@ class WhisperTranscriber:
         cancel_event: threading.Event | None = None,
         progress_callback: Callable[[float, float], None] | None = None,
         allow_cpu_fallback: bool = True,
+        language: str = "auto",
     ) -> dict:
         """转写音视频文件。
 
@@ -137,6 +138,7 @@ class WhisperTranscriber:
                 cancel_event,
                 progress_callback,
                 **({"allow_cpu_fallback": False} if not allow_cpu_fallback else {}),
+                **({"language": language} if language != "auto" else {}),
             )
         except TranscriptionCancelledError as exc:
             raise asyncio.CancelledError("转写已被用户取消") from exc
@@ -150,6 +152,7 @@ class WhisperTranscriber:
         cancel_event: threading.Event | None = None,
         progress_callback: Callable[[float, float], None] | None = None,
         allow_cpu_fallback: bool = True,
+        language: str = "auto",
     ) -> dict:
         # Hugging Face 直连在国内网络常超时，默认走 hf-mirror.com 镜像；
         # 可通过环境变量 HF_ENDPOINT 覆盖（切回官方源或自建镜像）。
@@ -204,9 +207,11 @@ class WhisperTranscriber:
 
         report_device()
         transcribe_started = time.monotonic()
+        language_options = {"language": language} if language != "auto" else {}
+
         def decode():
             raw, info = self._run_model(loaded_model, media_path, initial_prompt, device,
-                                        model_name=actual_model)
+                                        model_name=actual_model, **language_options)
             records = []
             last_beat = time.monotonic()
             # CUDA can fail while advancing this lazy generator, after transcribe()
@@ -255,7 +260,7 @@ class WhisperTranscriber:
 
         segments, recovery = retry_regions(
             records, float(info.duration or 0), media_path,
-            lambda clip: self._run_model(loaded_model, clip, None, device, recovery=True),
+            lambda clip: self._run_model(loaded_model, clip, None, device, recovery=True, **language_options),
             check_cancel, retry_heartbeat,
             expected_language=info.language if getattr(info, 'language_probability', 0) >= .8 else None,
         )
@@ -278,7 +283,8 @@ class WhisperTranscriber:
         }
 
     @staticmethod
-    def _run_model(model: Any, media_path: Path, initial_prompt: str | None, device: str, *, recovery: bool = False, model_name: str | None = None):
+    def _run_model(model: Any, media_path: Path, initial_prompt: str | None, device: str, *,
+                   recovery: bool = False, model_name: str | None = None, language: str = "auto"):
         """一次转写调用。参数集中在这里，GPU 降级重试时不会和首次跑偏。"""
         options = dict(
             # Shared portable decoding intent for CUDA; CPU keeps its existing baseline.
@@ -298,6 +304,8 @@ class WhisperTranscriber:
         )
         if recovery:
             options.update(RETRY_DECODE_OPTIONS)
+        if language != "auto":
+            options.update(language=language, multilingual=False)
         raw, info = model.transcribe(str(media_path), **options)
         if title_prompt_mismatches_speech(initial_prompt, info):
             # transcribe() identifies language before advancing the lazy text generator.

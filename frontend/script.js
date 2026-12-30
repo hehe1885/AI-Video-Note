@@ -1359,25 +1359,68 @@ function applyOutputMode() {
     resetSubmitLabel();
 }
 
+let obsidianConfigRequest = '';
+let obsidianConfigTimer;
+
 function updateObsidianSettings() {
     const visible = selectedNoteFormat() === "obsidian";
     byId("noteSaveSettings").hidden = visible;
     byId('obsidianSettings').hidden = !visible;
+    const followConfig = byId('obsidianFollowConfig').checked;
+    byId('obsidianManualConfig').hidden = followConfig;
+    const vault = byId('obsidianVault').value.trim();
+    const noteFolder = byId('obsidianNoteFolder').value.trim();
+    const preview = byId('obsidianPathPreview');
+    preview.hidden = !vault;
+    if (visible && followConfig && vault) {
+        const body = JSON.stringify({vault, note_folder: noteFolder});
+        if (body === obsidianConfigRequest) return;
+        obsidianConfigRequest = body;
+        preview.textContent = '正在读取 Obsidian 仓库设置…';
+        clearTimeout(obsidianConfigTimer);
+        // Compare the timer as well as the path, which may be entered again.
+        const timer = setTimeout(async () => {
+            try {
+                const response = await fetchWithTimeout(`${API_BASE}/obsidian/detect-config`, {
+                    method: 'POST', headers: {'Content-Type': 'application/json'}, body
+                }, 5000);
+                const config = await readResponse(response, '无法检测 Obsidian 仓库设置');
+                if (timer !== obsidianConfigTimer) return;
+                const syntax = config.use_markdown_links ? '标准 Markdown' : 'Wiki 双链';
+                const format = {shortest: '最短路径', absolute: '仓库根目录路径', relative: '笔记目录相对路径'};
+                const lines = [
+                    '笔记保存位置：' + config.note_directory,
+                    '图片保存位置：' + config.attachment_directory,
+                    '图片链接：' + syntax + ' · ' + format[config.link_format]
+                ];
+                if (!config.config_loaded) lines.push('未读取到 app.json，使用 Obsidian 默认设置。');
+                preview.textContent = lines.join('\n');
+            } catch (error) {
+                if (timer !== obsidianConfigTimer) return;
+                obsidianConfigRequest = '';
+                preview.textContent = error.message || '无法检测 Obsidian 仓库设置';
+            }
+        }, 300);
+        obsidianConfigTimer = timer;
+        return;
+    }
+    obsidianConfigRequest = '';
+    clearTimeout(obsidianConfigTimer);
+    obsidianConfigTimer = undefined;
     const mode = byId('obsidianAttachmentMode').value;
     const subfolder = mode === 'note_subfolder';
     byId('obsidianAttachmentFolderField').hidden = !subfolder && mode !== 'specified_folder';
     byId('obsidianAttachmentFolderLabel').textContent = subfolder ? '附件子文件夹' : '附件文件夹路径';
     byId('obsidianAttachmentFolderHint').textContent = subfolder
-        ? '相对于笔记所在文件夹。' : '相对于仓库根目录，例如 pictures 或 assets/images。';
-    const vault = byId('obsidianVault').value.trim();
+        ? '相对于笔记所在文件夹。' : '相对于仓库根目录。';
     const separator = vault.includes('\\') ? '\\' : '/';
     const join = (base, relative) => relative.trim()
         ? `${base.replace(/[\\/]+$/, '')}${separator}${relative.trim().replace(/[\\/]/g, separator)}` : base;
-    const notes = join(vault, byId('obsidianNoteFolder').value);
+    const notes = join(vault, noteFolder);
     const images = mode === 'vault_root' ? vault : mode === 'note_folder' ? notes
         : join(subfolder ? notes : vault, byId('obsidianAttachmentFolder').value);
-    byId('obsidianPathPreview').textContent = vault
-        ? `笔记保存位置：${notes}\n图片保存位置：${images}` : '填写仓库位置后显示笔记和图片的保存路径。';
+    preview.textContent = vault
+        ? `笔记保存位置：${notes}\n图片保存位置：${images}` : '';
 }
 
 let biliHintDebounce = null;
@@ -2538,7 +2581,8 @@ function validateAndBuildRequestBase(resumeTaskId = null) {
     if (!transcriptOnly && isObsidianNote()) {
         if (!byId('obsidianVault').value.trim()) return validationError('请填写 Obsidian 仓库的完整路径');
         const mode = byId('obsidianAttachmentMode').value;
-        if (['note_subfolder', 'specified_folder'].includes(mode) && !byId('obsidianAttachmentFolder').value.trim()) {
+        if (!byId('obsidianFollowConfig').checked && ['note_subfolder', 'specified_folder'].includes(mode) &&
+            !byId('obsidianAttachmentFolder').value.trim()) {
             return validationError('请填写图片保存文件夹');
         }
     }
@@ -2609,6 +2653,7 @@ function buildSummarizeConfig(
         video_url: videoUrl,
         prefer_subtitles: true,
         whisper_model: byId('whisperModel').value,
+        whisper_language: byId('whisperLanguage').value || 'auto',
         use_gpu: byId('useGpu').checked,
         gpu_backend: selectedGpuBackend(),
         processing_mode: forceRestart ? 'restart' : 'reuse',
@@ -2669,8 +2714,13 @@ function buildSummarizeConfig(
             config.obsidian = {
                 vault: byId('obsidianVault').value.trim(),
                 note_folder: byId('obsidianNoteFolder').value.trim(),
-                attachment_mode: byId('obsidianAttachmentMode').value,
-                attachment_folder: byId('obsidianAttachmentFolder').value.trim()
+                follow_obsidian_config: byId('obsidianFollowConfig').checked,
+                ...(!byId('obsidianFollowConfig').checked && {
+                    attachment_mode: byId('obsidianAttachmentMode').value,
+                    attachment_folder: byId('obsidianAttachmentFolder').value.trim(),
+                    link_format: byId('obsidianLinkFormat').value || 'relative',
+                    use_markdown_links: byId('obsidianLinkSyntax').value !== 'wiki'
+                })
             };
         }
         config.reasoning_effort = byId('reasoningEffort').value;

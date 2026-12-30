@@ -214,14 +214,16 @@ def select_device(devices, backend):
     candidates.sort(key=lambda d: bool(d.get('integrated', False)))
     return candidates[0] if candidates else None
 
-async def transcribe(root, media_path, model_name, backend, title=None, cancel_event=None, progress_callback=None):
+async def transcribe(root, media_path, model_name, backend, title=None, cancel_event=None, progress_callback=None,
+                     *, language="auto"):
     try:
-        return await asyncio.to_thread(_transcribe, root, media_path, model_name, backend, title, cancel_event, progress_callback)
+        return await asyncio.to_thread(_transcribe, root, media_path, model_name, backend, title, cancel_event,
+                                       progress_callback, **({"language": language} if language != "auto" else {}))
     except TranscriptionCancelledError as exc:
         raise asyncio.CancelledError('转写已取消') from exc
 
 def _transcribe(root, media_path, model_name, backend, title, cancel_event, progress_callback,
-                *, allow_cpu_fallback=True, decode_options=None):
+                *, allow_cpu_fallback=True, decode_options=None, language="auto"):
     from faster_whisper.audio import decode_audio
     from .whisper_vulkan_native import Native
     started = time.monotonic()
@@ -298,16 +300,15 @@ def _transcribe(root, media_path, model_name, backend, title, cancel_event, prog
                 opts.strategy = 1
                 opts.beam_search.beam_size = beam
         opts.print_progress = opts.print_realtime = opts.print_timestamps = opts.print_special = False
-        language = b'en' if model_name.endswith('.en') else b'auto'
-        if 'language' in overrides:
-            language = overrides['language'].encode('ascii')
+        default_language = 'en' if model_name.endswith('.en') else 'auto'
+        language_code = overrides.get('language', language if language != 'auto' else default_language).encode('ascii')
         prompt = (title or '').encode('utf-8')
-        opts.language, opts.initial_prompt = language, prompt
+        opts.language, opts.initial_prompt = language_code, prompt
         effective_options = {
             'strategy': int(opts.strategy), 'greedy_best_of': int(opts.greedy.best_of),
             'beam_size': int(opts.beam_search.beam_size),
             'no_context': bool(opts.no_context), 'n_max_text_ctx': int(opts.n_max_text_ctx),
-            'language': language.decode('ascii'), 'temperature': float(opts.temperature),
+            'language': language_code.decode('ascii'), 'temperature': float(opts.temperature),
             'temperature_inc': float(opts.temperature_inc),
             'no_speech_thold': float(opts.no_speech_thold),
         }

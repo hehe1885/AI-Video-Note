@@ -8,7 +8,7 @@
          注意 hash 与 'unsafe-inline' 并存时后者会被忽略，必须整个替换。 -->
     <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'">
     <title>AI Video Note - 本地视频笔记</title>
-    <link rel="icon" href="/favicon.ico?v=ai-video-note-1.1.0">
+    <link rel="icon" href="/favicon.ico?v=ai-video-note-1.2.0">
     <script src="theme-bootstrap.js?v=20261011-2"></script>
     <link rel="stylesheet" href="style.css?v=20261117-1">
     <link rel="stylesheet" href="vendor/katex/katex.min.css">
@@ -22,9 +22,9 @@
 <div class="app-shell">
     <aside id="settingsSidebar" class="sidebar" aria-label="处理配置">
         <div class="brand">
-            <img class="brand-mark" src="/icon.png?v=ai-video-note-1.1.0" alt="" aria-hidden="true" width="40" height="40">
+            <img class="brand-mark" src="/icon.png?v=ai-video-note-1.2.0" alt="" aria-hidden="true" width="40" height="40">
             <div>
-                <h1>AI Video Note <span id="appVersion" class="app-version">v1.1.0</span></h1>
+                <h1>AI Video Note <span id="appVersion" class="app-version">v1.2.0</span></h1>
                 <p>个人视频及音频笔记工具</p>
             </div>
         </div>
@@ -299,11 +299,20 @@
                     </optgroup>
                 </select>
             </label>
+            <label class="field">
+                <span>Whisper 转写语种</span>
+                <select id="whisperLanguage">
+                    <option value="auto">自动检测</option>
+                    <option value="zh">锁定中文</option>
+                    <option value="en">锁定英语</option>
+                </select>
+                <small>仅用于本地 Whisper 转写。</small>
+            </label>
             <div id="modelStatusNotice" hidden>
                 <small id="modelStatusHint" role="status" class="sidebar-note"></small>
                 <button id="retryModelStatusBtn" class="button ghost compact-button" type="button">重新读取</button>
             </div>
-            <p class="field-hint sidebar-note">多语言模型支持中文、英语等多种语言，自动逐段检测语言并保留原文。</p>
+            <p class="field-hint sidebar-note">多语言模型支持中文、英语等语种。自动模式会检测语种并保留原文。</p>
             <div class="model-storage-actions">
                 <button id="downloadModelBtn" class="button secondary compact-button" type="button">下载所选模型</button>
                 <button id="manualModelBtn" class="button secondary compact-button" type="button">手动导入模型</button>
@@ -589,36 +598,74 @@
                 </div>
             </div>
             <div id="obsidianSettings" class="obsidian-settings" hidden>
-                <label class="field">
-                    <span>Obsidian 仓库位置</span>
-                    <input id="obsidianVault" type="text" placeholder="例如 D:\Notes\MyVault" autocomplete="off">
-                    <small>填写已有仓库文件夹的完整路径。生成后会将笔记和截图直接保存进去。</small>
-                </label>
-                <label class="field">
-                    <span>笔记保存文件夹</span>
-                    <input id="obsidianNoteFolder" type="text" placeholder="例如 视频笔记（留空放在仓库根目录）" autocomplete="off">
-                    <small>相对于仓库根目录，可填写多级文件夹。</small>
-                </label>
-                <label class="field">
-                    <span>图片默认保存位置</span>
-                    <select id="obsidianAttachmentMode">
-                        <option value="vault_root">仓库的根目录</option>
-                        <option value="note_folder">当前文件所在的文件夹</option>
-                        <option value="note_subfolder" selected>当前文件所在文件夹下指定的子文件夹</option>
-                        <option value="specified_folder">指定的文件夹</option>
-                    </select>
-                </label>
-                <label class="field" id="obsidianAttachmentFolderField">
-                    <span id="obsidianAttachmentFolderLabel">附件子文件夹</span>
-                    <input id="obsidianAttachmentFolder" type="text" value="attachments" placeholder="例如 pictures" autocomplete="off">
-                    <small id="obsidianAttachmentFolderHint">相对于笔记所在文件夹。</small>
-                </label>
+                <div class="obsidian-locations">
+                    <div class="field">
+                        <label for="obsidianVault">Obsidian 仓库位置</label>
+                        <div class="obsidian-folder-picker">
+                            <input id="obsidianVault" type="text" autocomplete="off" aria-describedby="obsidianVaultHint">
+                            <button id="chooseObsidianVaultBtn" class="button secondary compact-button" type="button">选择仓库文件夹</button>
+                        </div>
+                        <small id="obsidianVaultHint">填写或选择现有仓库的根目录。</small>
+                    </div>
+                    <div class="field">
+                        <label for="obsidianNoteFolder">笔记保存文件夹</label>
+                        <div class="obsidian-folder-picker">
+                            <input id="obsidianNoteFolder" type="text" autocomplete="off" aria-describedby="obsidianNoteFolderHint">
+                            <button id="chooseObsidianNoteFolderBtn" class="button secondary compact-button" type="button">选择笔记文件夹</button>
+                        </div>
+                        <small id="obsidianNoteFolderHint">相对于仓库根目录，留空时保存到根目录。</small>
+                    </div>
+                </div>
+                <div class="obsidian-attachment-settings">
+                    <label class="field">
+                        <span><input id="obsidianFollowConfig" type="checkbox" checked> 跟随 Obsidian 仓库设置</span>
+                        <small>读取 .obsidian/app.json。取消勾选可手动选择图片位置、链接语法和路径格式。</small>
+                    </label>
+                    <div id="obsidianManualConfig" class="obsidian-manual-config" hidden>
+                        <div class="obsidian-field-stack">
+                            <label class="field">
+                                <span>图片默认保存位置</span>
+                                <select id="obsidianAttachmentMode">
+                                    <option value="vault_root">仓库的根目录</option>
+                                    <option value="note_folder">当前文件所在的文件夹</option>
+                                    <option value="note_subfolder" selected>当前文件所在文件夹下指定的子文件夹</option>
+                                    <option value="specified_folder">指定的文件夹</option>
+                                </select>
+                            </label>
+                            <div class="field" id="obsidianAttachmentFolderField">
+                                <label id="obsidianAttachmentFolderLabel" for="obsidianAttachmentFolder">附件子文件夹</label>
+                                <div class="obsidian-folder-picker">
+                                    <input id="obsidianAttachmentFolder" type="text" value="attachments" autocomplete="off" aria-describedby="obsidianAttachmentFolderHint">
+                                    <button id="chooseObsidianAttachmentFolderBtn" class="button secondary compact-button" type="button">选择附件文件夹</button>
+                                </div>
+                                <small id="obsidianAttachmentFolderHint">相对于笔记所在文件夹。</small>
+                            </div>
+                        </div>
+                        <div class="obsidian-field-stack">
+                            <label class="field">
+                                <span>图片链接语法</span>
+                                <select id="obsidianLinkSyntax">
+                                    <option value="wiki">Wiki 双链</option>
+                                    <option value="markdown" selected>标准 Markdown</option>
+                                </select>
+                            </label>
+                            <label class="field">
+                                <span>图片链接路径格式</span>
+                                <select id="obsidianLinkFormat">
+                                    <option value="shortest">最短路径</option>
+                                    <option value="absolute">仓库根目录路径</option>
+                                    <option value="relative" selected>笔记目录相对路径</option>
+                                </select>
+                            </label>
+                        </div>
+                    </div>
+                    <p id="obsidianPathPreview" class="model-path" aria-live="polite" hidden></p>
+                </div>
                 <div class="obsidian-feature-options">
                     <label class="field"><span><input id="obsidianTags" type="checkbox"> 添加标签</span><small>在笔记末尾添加主题标签，方便分类和查找。</small></label>
                     <label class="field"><span><input id="obsidianCallouts" type="checkbox"> 使用提示块</span><small>用提示框突出总结、操作提示或注意事项。</small></label>
                     <label class="field"><span><input id="obsidianProperties" type="checkbox" checked> 生成笔记属性</span><small>在笔记顶部添加 title、source 属性。</small></label>
                 </div>
-                <p id="obsidianPathPreview" class="model-path" aria-live="polite"></p>
             </div>
             </div>
             </div>

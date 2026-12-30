@@ -17,6 +17,7 @@
 AppId={{E2B0188A-9456-48D6-82B4-21BB2D20FB80}
 AppName=AI Video Note
 AppVersion={#AppVersion}
+VersionInfoVersion={#AppVersion}
 AppPublisher=hehe1885
 AppSupportURL=https://ko-fi.com/hehe1885
 DefaultDirName={localappdata}\Programs\AI Video Note
@@ -65,6 +66,8 @@ english.UninstallFailure=Uninstall could not complete. Background processes or f
 chinesesimplified.UninstallFailure=卸载未完成，后台进程或文件可能仍有残留。安装目录：%1%n日志：%2
 
 [Messages]
+SelectLanguageTitle=语言选择 (language)
+SelectLanguageLabel=选择安装时使用的语言。%nSelect the language for installation.
 english.ConfirmUninstall=Remove %1? Settings, credentials, notes and models inside the installation directory will also be deleted. Back up anything you need first. Updates preserve this data.
 chinesesimplified.ConfirmUninstall=确定卸载 %1 吗？安装目录内的设置、凭据、笔记和模型也会删除，请先备份需要的数据。更新安装会保留这些数据。
 

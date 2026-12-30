@@ -518,15 +518,17 @@ async def _finish(m, task_id, body, data, manual):
             # Covers ordinary destinations, image titles, angle brackets and
             # reference-style definitions; names are exact task-owned frame refs.
             summary=summary.replace(source_ref,target_ref)
+    from .note_markdown import frame_name_key, normalize_bold_spacing, referenced_frame_names
+
     shots = [shot for shot in shots if not shot.get('crop_preview')]
     if data.get("candidate_groups") or data.get('crop_reviews'):
-        shots = [shot for shot in shots if shot["markdown_ref"] in summary]
+        frame_names = referenced_frame_names(summary)
+        shots = [shot for shot in shots if frame_name_key(shot["filename"]) in frame_names]
     screenshots = [task_dir / m.FRAMES_DIR_NAME / item["filename"] for item in shots]
     screenshots = [p for p in screenshots if p.is_file()]
     if settings.get("obsidian"):
         summary = m.add_obsidian_properties(summary, data["title"], data.get("source_url"),
                                             enabled=settings.get('obsidian_properties', True))
-    from .note_markdown import normalize_bold_spacing
     summary = normalize_bold_spacing(summary)
     await m._write_atomically(task_dir / "notes.md", (summary,))
     task['advisory'] = ''

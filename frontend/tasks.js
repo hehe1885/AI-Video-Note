@@ -502,7 +502,8 @@ function setSourceControlsDisabled(disabled) {
     byId('screenshotInterval').disabled = disabled;
     byId('videoResolution').disabled = disabled;
     byId('videoDownloadDirectory').disabled = disabled;
-    ['obsidianVault', 'obsidianNoteFolder', 'obsidianAttachmentMode', 'obsidianAttachmentFolder'].forEach((id) => {
+    ['obsidianVault', 'obsidianNoteFolder', 'obsidianAttachmentMode', 'obsidianAttachmentFolder',
+        'obsidianFollowConfig', 'obsidianLinkFormat', 'obsidianLinkSyntax', 'whisperLanguage'].forEach((id) => {
         byId(id).disabled = disabled;
     });
     byId('obsidianTags').disabled = disabled;

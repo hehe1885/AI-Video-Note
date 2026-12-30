@@ -32,6 +32,8 @@ async def _run_task_transcription(runtime, task, media_path, request, title: str
     }
     if request.use_gpu and request.gpu_backend != "cuda":
         kwargs["gpu_backend"] = request.gpu_backend
+    if request.whisper_language != "auto":
+        kwargs["language"] = request.whisper_language
     try:
         params = inspect.signature(runtime.run_transcription).parameters
     except (TypeError, ValueError):
@@ -154,8 +156,14 @@ async def _process_video_task(runtime, task_id: str, request) -> None:
             else None
         )
         # Playback uses the same per-request credentials; secrets remain memory-only.
-        task['_review_audio_options'] = {'cookie': cookie, 'whisper_model': request.whisper_model}
+        task['_review_audio_options'] = {
+            'cookie': cookie, 'whisper_model': request.whisper_model, 'whisper_language': request.whisper_language,
+        }
         transcript_result = runtime.load_transcript_result(resume_dir) if resume_dir else None
+        if transcript_result and runtime.read_task_manifest(resume_task_id).get("whisper_language", "auto") != request.whisper_language:
+            transcript_result = None
+            resume_dir = None  # Do not reuse a review of the previous transcript.
+            task["logs"].append("Whisper 转写语种已变更，本次重新获取字幕或转写。")
         if (transcript_result and source_kind == runtime.VideoSource.BILIBILI
                 and transcript_result.get('source') in {'bilibili_ai_subtitle', 'bilibili_multi_page', 'platform_subtitle', 'platform_auto_caption'}
                 and transcript_result.get('subtitle_policy') != 'source-only-v1'):

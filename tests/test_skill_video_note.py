@@ -144,6 +144,9 @@ def test_agent_note_submission_supports_screenshots_crop_export_and_auto_claim(m
             'medium',
             '--vision-screenshots',
             '--auto-crop-screenshots',
+            '--video-encoding', 'size',
+            '--transcript-review-mode', 'note',
+            '--whisper-language', 'zh',
             '--agent-name',
             'Antigravity IDE',
         ],
@@ -171,6 +174,9 @@ def test_agent_note_submission_supports_screenshots_crop_export_and_auto_claim(m
     assert summarize_payload['screenshot_density'] == 'medium'
     assert summarize_payload['vision_screenshots'] is True
     assert summarize_payload['auto_crop_screenshots'] is True
+    assert summarize_payload['video_encoding'] == 'size'
+    assert summarize_payload['transcript_review_mode'] == 'note'
+    assert summarize_payload['whisper_language'] == 'zh'
     assert calls[1][1].endswith('/api/agent/jobs/task-agent-1/claim')
     assert calls[1][2] == {'agent_name': 'Antigravity IDE'}
     output = capsys.readouterr().out
