@@ -11,7 +11,7 @@
 - Whisper 支持自动检测、锁定中文或锁定英语。随包 CLI 新增视频编码和字幕校对模式参数。
 - Windows x64 安装包的语言选择窗口显示中英文提示。
 
-下载 `AI-Video-Note-1.2.0-Setup-x64.exe` 安装。可使用同名 `.sha256` 文件校验下载。
+下载 `AI-Video-Note-1.2.0-Setup-x64.exe` 安装。
 
 ## Changes in 1.2.0
 
