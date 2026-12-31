@@ -27,8 +27,9 @@ Bring media import, transcript preparation, illustrated AI notes and document or
 ### Subtitles, local speech recognition and review
 
 - Prefer reliable original-language subtitles, with local speech recognition when subtitles are unavailable. Supports multilingual Whisper models and Chinese Paraformer models.
+- Let Whisper detect the transcription language automatically, or set it to Chinese or English.
 - Download or manually import models and choose their storage location. Run on CPU or use a compatible GPU, with CPU fallback when acceleration is unavailable.
-- Use AI transcript review and check passages that need confirmation. After generation, open **Compare and replay** to compare notes with source text and timestamps.
+- Use AI transcript review to apply high-confidence corrections automatically and confirm uncertain passages. After generation, open **Compare and replay** to compare notes with source text and timestamps.
 - Export **SRT subtitles** separately, preserving the original timing for editing and caption workflows.
 
 ### AI notes for different purposes
@@ -57,6 +58,7 @@ Bring media import, transcript preparation, illustrated AI notes and document or
 
 - **API mode:** configure your model service, endpoint and API key. The app calls the model for transcript review, screenshot selection and note generation.
 - **Agent mode:** let an external AI client process prepared materials through MCP or the included Skill, with results returned to the app. Manual result submission is also available as a fallback.
+- **Export an Agent prompt:** generate readable Chinese or English instructions from the current note, transcript, screenshot and save settings, then choose MCP or Skill and copy or download the prompt.
 - Configure the note-writing model separately from local speech recognition. Agent workflows require an available external client and its model; API workflows may incur provider charges.
 
 ### Exports and knowledge-base integration
@@ -68,7 +70,7 @@ Bring media import, transcript preparation, illustrated AI notes and document or
 | Knowledge-base organization | Obsidian vaults, Evernote (ENEX) |
 | Further processing and subtitles | JSON, SRT subtitles |
 
-Choose where to save notes. For Obsidian, configure note folders, attachment locations, tags and callouts. Open the output file or its folder, or copy its path directly after generation.
+Choose where to save notes. For Obsidian, configure note folders, attachment locations, tags and callouts, or follow the vault settings for attachment locations and image link syntax and paths. Open the output file or its folder, or copy its path directly after generation.
 
 ### History, progress and cache management
 
