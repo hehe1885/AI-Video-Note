@@ -8,9 +8,9 @@
          注意 hash 与 'unsafe-inline' 并存时后者会被忽略，必须整个替换。 -->
     <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'">
     <title>AI Video Note - 本地视频笔记</title>
-    <link rel="icon" href="/favicon.ico?v=ai-video-note-1.2.0">
+    <link rel="icon" href="/favicon.ico?v=ai-video-note-1.3.0">
     <script src="theme-bootstrap.js?v=20261011-2"></script>
-    <link rel="stylesheet" href="style.css?v=20261117-1">
+    <link rel="stylesheet" href="style.css?v=20261230-2">
     <link rel="stylesheet" href="vendor/katex/katex.min.css">
     <script src="vendor/marked-18.0.9.umd.js"></script>
     <script src="vendor/dompurify-3.4.13.min.js"></script>
@@ -22,9 +22,9 @@
 <div class="app-shell">
     <aside id="settingsSidebar" class="sidebar" aria-label="处理配置">
         <div class="brand">
-            <img class="brand-mark" src="/icon.png?v=ai-video-note-1.2.0" alt="" aria-hidden="true" width="40" height="40">
+            <img class="brand-mark" src="/icon.png?v=ai-video-note-1.3.0" alt="" aria-hidden="true" width="40" height="40">
             <div>
-                <h1>AI Video Note <span id="appVersion" class="app-version">v1.2.0</span></h1>
+                <h1>AI Video Note <span id="appVersion" class="app-version">v1.3.0</span></h1>
                 <p>个人视频及音频笔记工具</p>
             </div>
         </div>
@@ -85,6 +85,7 @@
                     <p id="agentRuntimeStatus" class="mcp-note sidebar-note" role="status"></p>
                 </div>
             </div>
+            <button id="exportAgentPromptBtn" class="button secondary compact-button" type="button" hidden>导出提示词</button>
             <details id="agentChatConnectionSection" class="template-tools" hidden>
                 <summary>Agent 聊天接入（MCP / Skill）</summary>
                 <div class="template-body">
@@ -897,12 +898,12 @@
     <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="transcriptReviewTitle" aria-describedby="transcriptReviewDescription">
         <h3 id="transcriptReviewTitle">确认转写内容</h3>
         <p id="transcriptReviewTaskName" class="transcript-review-task-name" data-no-i18n hidden></p>
-        <p id="transcriptReviewDescription">以下转写内容可能影响理解。请确认原文，或修改后继续生成笔记。</p>
+        <p id="transcriptReviewDescription">高可信修正会自动应用。请确认下方存疑的字幕，可保留原文或修改。</p>
         <p id="transcriptReviewQueueHint" class="transcript-review-queue-hint" role="status" aria-live="polite" hidden></p>
         <small class="transcript-review-help">可信度是模型自评，并非实测正确率。高可信建议预填，可逐项撤回；中低可信建议请结合音频核对。</small>
         <div class="transcript-review-tools">
             <button id="transcriptReviewAiBtn" class="button ghost compact-button" type="button" aria-label="让AI校对字幕">✨ AI校对</button>
-            <button id="transcriptReviewHighBtn" class="button ghost compact-button" type="button">采纳高可信建议</button>
+            <button id="transcriptReviewHighBtn" class="button ghost compact-button" type="button" hidden>采纳高可信建议</button>
             <button id="transcriptReviewResolvedBtn" class="button ghost compact-button" type="button" hidden>查看已采纳项</button>
             <button id="transcriptReviewAudioBtn" class="button ghost compact-button" type="button" title="使用本机语音识别和当前模型复核">核对存疑音频</button>
         </div>
@@ -910,11 +911,33 @@
         <p id="transcriptReviewStatus" role="status" aria-live="polite"></p>
         <div class="modal-actions">
             <button id="transcriptReviewApplyBtn" class="button" type="button" disabled>应用修改并继续</button>
-            <button id="transcriptReviewKeepBtn" class="button ghost" type="button" disabled>保留全部原文并继续</button>
+            <button id="transcriptReviewKeepBtn" class="button ghost" type="button" disabled>保留疑点原文并继续</button>
             <button id="transcriptReviewLaterBtn" class="button ghost" type="button">暂不确认</button>
         </div>
     </div>
 </div>
+
+<dialog id="agentPromptDialog" class="manual-import-dialog" aria-labelledby="agentPromptTitle">
+    <div class="manual-import-content">
+        <h3 id="agentPromptTitle">导出提示词</h3>
+        <label class="field" for="agentPromptConnection">
+            <span>Agent 连接方式</span>
+            <select id="agentPromptConnection">
+                <option value="mcp">MCP 连接</option>
+                <option value="skill">Skill 连接</option>
+            </select>
+        </label>
+        <label class="field" for="agentPromptPreview">
+            <span>提示词预览</span>
+            <textarea id="agentPromptPreview" rows="12" readonly></textarea>
+        </label>
+        <form method="dialog" class="modal-actions">
+            <button id="copyAgentPromptBtn" class="button" type="button">复制提示词</button>
+            <button id="downloadAgentPromptBtn" class="button secondary" type="button">下载纯文本</button>
+            <button class="button ghost" value="close">关闭</button>
+        </form>
+    </div>
+</dialog>
 
 <dialog id="gpuRuntimeDialog" class="manual-import-dialog gpu-runtime-dialog" aria-labelledby="gpuRuntimeDialogTitle" aria-describedby="gpuRuntimeDialogDescription">
     <div class="manual-import-content">
@@ -999,15 +1022,15 @@
 </dialog>
 
 <div id="toastRegion" class="toast-region" aria-live="polite" aria-atomic="true"></div>
-<script src="locales/en.js?v=20261207-1"></script>
+<script src="locales/en.js?v=20261230-2"></script>
 <script src="i18n.js?v=20261207-1"></script>
 <script src="api.js?v=20261206-2"></script>
 <script src="tasks.js?v=20261207-1"></script>
 <script src="settings.js?v=20261207-1"></script>
 <script src="gpu-runtime.js?v=20261207-1"></script>
-<script src="script.js?v=20261207-1"></script>
+<script src="script.js?v=20261230-2"></script>
 <script src="date-picker.js?v=20261207-1"></script>
-<script src="transcript-review.js?v=20261207-1"></script>
+<script src="transcript-review.js?v=20261230-1"></script>
 <script src="note-view.js?v=20261207-1"></script>
 <script src="note-tools.js?v=20261207-1"></script>
 <script src="storage-tools.js?v=20261207-1"></script>

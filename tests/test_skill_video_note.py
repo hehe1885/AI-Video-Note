@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import io
 from pathlib import Path
 from types import SimpleNamespace
@@ -181,6 +182,32 @@ def test_agent_note_submission_supports_screenshots_crop_export_and_auto_claim(m
     assert calls[1][2] == {'agent_name': 'Antigravity IDE'}
     output = capsys.readouterr().out
     assert '"claim_token": "tok-123"' in output
+
+
+def test_agent_note_can_submit_exported_settings_file(monkeypatch, tmp_path):
+    settings = {
+        'note_format': 'obsidian', 'text_detail': 'brief', 'whisper_language': 'en',
+        'obsidian': {'vault': 'D:/Notes/Vault', 'note_folder': '摄影/调色', 'follow_obsidian_config': False,
+                     'attachment_mode': 'specified_folder', 'attachment_folder': 'picture', 'link_format': 'absolute'},
+        'video_download_directory': 'D:/Videos', 'custom_prompt': '讲清原理',
+    }
+    path = tmp_path / 'settings.json'
+    path.write_text(json.dumps(settings, ensure_ascii=False), encoding='utf-8-sig')
+    monkeypatch.setattr(video_note.sys, 'argv', ['video_note.py', 'https://youtu.be/test', '--agent-note', '--settings-file', str(path)])
+    monkeypatch.setattr(video_note, 'find_service', lambda **kw: 'http://127.0.0.1:8765')
+    monkeypatch.setattr(video_note, 'poll_task', lambda *args: {'status': 'awaiting_agent', 'result': {}})
+
+    def submit(method, url, payload=None, **kwargs):
+        assert method == 'POST' and url.endswith('/api/summarize')
+        assert {key: payload[key] for key in settings} == settings
+        assert payload['agent_execution'] == 'manual' and payload['llm_config'] == {}
+        return {'task_id': 'agent-1'}
+
+    monkeypatch.setattr(video_note, 'http_json', submit)
+    video_note.main()
+    path.write_text('{"generation_mode":"api"}', encoding='utf-8')
+    with pytest.raises(SystemExit):
+        video_note.main()
 
 
 def test_agent_queue_actions_screenshots_crop_and_submit(monkeypatch, tmp_path, capsys):

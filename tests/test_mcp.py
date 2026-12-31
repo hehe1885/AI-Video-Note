@@ -69,6 +69,24 @@ SAVED_BILI = {"saved": True, "sessdata_masked": "sess****"}
 
 
 @pytest.mark.asyncio
+async def test_agent_note_accepts_exported_settings_without_allowing_job_or_auth_overrides(monkeypatch):
+    fake = FakeBackend()
+    monkeypatch.setattr(mcp_server, '_get_backend', lambda: fake)
+    settings = {
+        'note_format': 'obsidian', 'text_detail': 'brief', 'whisper_language': 'en',
+        'obsidian': {'vault': 'D:/Notes/Vault', 'note_folder': 'Lessons/Color', 'follow_obsidian_config': True},
+        'video_encoding': 'size', 'screenshot_density': 'many', 'vision_screenshots': True,
+    }
+    source = 'https://youtu.be/test'
+    await mcp_server.create_agent_note_job(source, settings=settings)
+    payload = fake.captured['payload']
+    assert {key: payload[key] for key in settings} == settings
+    assert (payload['video_url'], payload['generation_mode'], payload['agent_execution']) == (source, 'agent', 'manual')
+    with pytest.raises(ValueError, match='llm_config'):
+        await mcp_server.create_agent_note_job(source, settings={'llm_config': {}})
+
+
+@pytest.mark.asyncio
 async def test_summarize_video_builds_payload_with_optional_fields(monkeypatch) -> None:
     fake = FakeBackend()
     monkeypatch.setattr(mcp_server, "_get_backend", lambda: fake)

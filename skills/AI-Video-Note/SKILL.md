@@ -53,6 +53,8 @@ python "<本技能目录>/scripts/video_note.py" "<视频链接或本地文件�
 
 当转写和配图视频准备就绪（状态进入 `awaiting_agent`）时，脚本会输出 JSON，包含 `task_id` 和自动领取的 `claim_token`（有效期 30 分钟，长任务可调用 `renew-lease` 续期）。随后继续下方 **「Agent 任务标准处理流程（第 2～5 步）」**。
 
+如果用户提供了网页通过「导出提示词 → Skill 连接」生成的提示词，按其中描述填写任务选项。需要传递附件链接格式、跟随 Obsidian 仓库设置或视频下载目录时，将选项整理为使用 `/api/summarize` 字段名的 UTF-8 JSON 对象文件，通过 `--agent-note --claim --settings-file "<设置文件路径>"` 提交。文件中的设置优先于对应的命令行选项。
+
 ---
 
 ## 路线二：接管网页端待处理任务队列
@@ -105,7 +107,7 @@ python "<本技能目录>/scripts/video_note.py" get-material --task-id "<TASK_I
 python "<本技能目录>/scripts/video_note.py" report-issues --task-id "<TASK_ID>" --claim-token "<CLAIM_TOKEN>" [--issues-file "<临时目录>/issues.json"]
 ```
 
-- **若返回 `"waiting_for_user": true`**：暂停成稿，提醒用户打开返回的 `web_url`（或网页端当前任务）确认字幕修改；确认后再重新运行 `get-material --all-pages` 读取更新后的材料。**不得代替用户调用确认接口。**
+- 高可信修正由应用自动处理。若返回 `"waiting_for_user": true`，暂停成稿，提醒用户打开返回的 `web_url` 确认存疑字幕。用户确认后或收到 `"reload_material": true` 时，重新运行 `get-material --all-pages`。**不得代替用户调用确认接口。**
 - 若任务是纯字幕任务（`settings.output == "transcript"`），用户确认后运行 `wait-task` 等待 `completed`，再用 `get-transcript` 取出字幕即可，不提交笔记正文。
 
 ### 第 4 步：AI 选图、视觉看图核对与保守区域裁剪（当任务需要配图时）

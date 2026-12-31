@@ -16,6 +16,7 @@ from .transcript import TranscriptSegment
 router = APIRouter(tags=['transcript review'])
 REVIEW_FILE = 'transcript_review.json'
 REVIEW_CHUNK_CONCURRENCY = 4
+AUTO_APPLY_CONFIDENCE = .9
 TRANSCRIPT_REVIEW_MODES = ('none', 'note', 'transcript', 'both')
 
 
@@ -81,14 +82,15 @@ def validate_issues(items, segments):
         seen = set()
         for item in issues:
             quote, replacement = item['quote'], item.get('replacement')
-            if replacement is None or original.count(quote) != 1:
+            start = original.index(quote)
+            if replacement is None or original.find(quote, start + 1) != -1:
                 uncertain = True
                 continue
             if replacement == quote: continue
             key = (quote, replacement)
             if key in seen: continue
             seen.add(key)
-            start = original.index(quote); end = start + len(quote)
+            end = start + len(quote)
             if any(start < right and end > left for left, right, _ in spans):
                 uncertain = True
                 continue
@@ -100,6 +102,8 @@ def validate_issues(items, segments):
         score = min(scores) if scores else None
         # A proposal involving an unresolved ambiguity must never be preselected.
         if uncertain and score is not None: score = min(score, .59)
+        if suggestion == original and not uncertain:
+            continue
         result.append({'id': f'seg-{index}', 'segment_index': index, 'start': segments[index].start,
                        'end': segments[index].end, 'original': original,
                        'reason': '\n'.join(dict.fromkeys(item['reason'].strip()[:1000] for item in issues)),
@@ -114,12 +118,14 @@ def review_prompt(title, records, language):
         'Proofread ASR text using only the supplied context. Correct likely homophone, spelling, segmentation and terminology errors; preserve meaning, language, numbers and real repetitions. '
         'Never invent facts or rewrite into notes. Without audio, do not guess uncertain names, numbers, units or commands: flag them with replacement=null. '
         'Each issue must quote an exact original substring and provide a replacement for ONLY that substring, reason and confidence from 0 to 1. Confidence is an uncalibrated self-assessment, not measured accuracy. '
+        'Use a score of 0.9 or higher only when the context clearly supports one correction. '
         'Return only JSON {"issues":[{"segment_index":0,"quote":"exact original","replacement":"corrected substring","reason":"why","confidence":0.9}]}. '
         'Use real JSON null for unavailable replacement/confidence; do not report unchanged text. Empty issues means no corrections needed. '
         if language == 'en' else
         '校对语音识别字幕，结合提供的上下文修正有充分依据的同音错字、拼写、断词和术语错误，保持原意、语言和真实重复讲话，不润色改写为笔记，不添加事实。'
         '你没有听到音频，对不确定的人名、数值、单位、日期和命令不猜测替换，标疑点并给 replacement=null。'
         '每项 quote 必须逐字摘录原文；replacement 只替换 quote 对应的字词，不重写整段；reason 说明依据；confidence 为0到1的模型自评，不能视作实测准确率。'
+        '上下文明确支持唯一改法时才使用 0.9 及以上。'
         '只返回 JSON {"issues":[{"segment_index":0,"quote":"原文片段","replacement":"校正字词","reason":"校对依据","confidence":0.9}]}。'
         '无法提供替换或可信度时用真正的 JSON null，不要给原文未改变的建议。没有错误或疑点返回空列表。'
     )
@@ -187,18 +193,49 @@ async def detect_for_task(runtime, task_id, segments, title, complete, language=
         return await detect(segments, title, complete, language, report=report, concurrency=concurrency)
 
 
-def begin_review(runtime, task_id, segments, items, manual=False):
+def update_review_status(runtime, task_id, value):
+    runtime.tasks[task_id]['transcript_review'] = {
+        'status': value['status'], 'revision': value['revision'], 'manual_check': value.get('manual_check', False),
+        'count': len(value.get('items', [])),
+    }
+
+
+def begin_review(runtime, task_id, segments, items, manual=False, *, auto_items=(), previous=None):
     task = runtime.tasks[task_id]
     value = {'status': 'pending', 'revision': uuid.uuid4().hex, 'source_hash': source_hash(segments), 'items': items,
-             'manual_check': manual, 'policy_version': 'proofread-v2'}
+             'auto_items': list(auto_items), 'manual_check': manual, 'policy_version': 'proofread-v2'}
     write_review(runtime.task_directory(task_id), value)
-    task['_transcript_review_event'] = asyncio.Event()
-    task['transcript_review'] = {key: value[key] for key in ('status', 'revision', 'manual_check')}
-    task['transcript_review']['count'] = len(items)
-    task.update(step_name='等待确认字幕', progress_message='等待确认字幕')
-    task['logs'].append('AI校对结果需要用户确认，确认后继续处理')
+    update_review_status(runtime, task_id, value)
+    if previous is None:
+        task['_transcript_review_event'] = asyncio.Event()
+        task.update(step_name='等待确认字幕', progress_message='等待确认字幕')
+        task['logs'].append('AI校对结果需要用户确认，确认后继续处理')
+        runtime.notify_task('需要确认字幕', '请打开软件界面，确认或修改转写疑点后继续')
     runtime.persist_task_runtime(task_id)
-    runtime.notify_task('需要确认字幕', '请打开软件界面，确认或修改转写疑点后继续')
+    return value
+
+
+async def apply_proposals(runtime, task_id, segments, items, manual=False, *, previous=None):
+    pending, automatic = [], []
+    for item in items:
+        if not manual and item.get('suggestion') and (item.get('confidence') or 0) >= AUTO_APPLY_CONFIDENCE:
+            automatic.append(item)
+        else:
+            pending.append(item)
+    if pending or manual:
+        return begin_review(runtime, task_id, segments, pending, manual, auto_items=automatic, previous=previous)
+    checksum = source_hash(segments)
+    value = {'status': 'clear', 'revision': uuid.uuid4().hex, 'source_hash': checksum, 'confirmed_hash': checksum,
+             'items': [], 'auto_items': automatic, 'manual_check': False, 'policy_version': 'proofread-v2'}
+    if automatic or previous is not None:
+        transcript = runtime.load_transcript_result(runtime.task_directory(task_id))
+        if not transcript or source_hash(transcript['segments']) != checksum:
+            raise HTTPException(409, '字幕已变化，请刷新任务后重试')
+        await finish_review(runtime, task_id, value, transcript, {})
+    else:
+        write_review(runtime.task_directory(task_id), value)
+        update_review_status(runtime, task_id, value)
+        runtime.persist_task_runtime(task_id)
     return value
 
 
@@ -228,10 +265,11 @@ async def check_and_confirm(runtime, task_id, segments, title, complete, languag
         original = resume_directory / 'transcript_original.json' if resume_directory else None
         if original and original.is_file() and not (directory / 'transcript_original.json').exists():
             shutil.copy2(original, directory / 'transcript_original.json')
-        runtime.tasks[task_id]['transcript_review'] = {'status': cached['status'], 'revision': cached['revision'], 'count': len(cached.get('items', []))}
+        update_review_status(runtime, task_id, cached)
         return segments
     if cached.get('status') == 'pending' and cached.get('source_hash') == source_hash(segments):
-        items, manual = cached['items'], cached.get('manual_check', False)
+        items = cached['items'] + cached.get('auto_items', [])
+        manual = cached.get('manual_check', False)
     else:
         try:
             items, manual = await detect_for_task(runtime, task_id, segments, title, complete, language, concurrency=concurrency), False
@@ -242,13 +280,10 @@ async def check_and_confirm(runtime, task_id, segments, title, complete, languag
             manual = True
             items = [{'id': f'seg-{index}', 'segment_index': index, 'start': segment.start, 'end': segment.end,
                       'original': segment.text, 'reason': ''} for index, segment in enumerate(segments)]
-    if not items and not manual:
-        value = {'status': 'clear', 'revision': uuid.uuid4().hex, 'source_hash': source_hash(segments), 'confirmed_hash': source_hash(segments), 'items': [], 'manual_check': False, 'policy_version': 'proofread-v2'}
-        write_review(directory, value)
-        runtime.tasks[task_id]['transcript_review'] = {'status': 'clear', 'revision': value['revision'], 'count': 0}
-        return segments
-    begin_review(runtime, task_id, segments, items, manual)
-    return await wait_for_confirmation(runtime, task_id)
+    value = await apply_proposals(runtime, task_id, segments, items, manual)
+    if value['status'] == 'pending':
+        return await wait_for_confirmation(runtime, task_id)
+    return runtime.load_transcript_result(directory)['segments'] if value['auto_items'] else segments
 
 
 class Decision(BaseModel):
@@ -343,20 +378,18 @@ async def revise_with_ai(task_id: str, body: AIReviewRequest):
             or source_hash(latest_transcript['segments']) != value.get('source_hash')
         ):
             raise HTTPException(409, '待确认内容已变化，请刷新任务后重试')
-        # Keep former questions available even when the second model pass clears them.
-        by_id = {item['id']: item for item in items}
-        for previous in value.get('items', []):
-            by_id.setdefault(previous['id'], {**previous, 'suggestion': None, 'confidence': None})
-        value.update(items=list(by_id.values()), manual_check=False, revision=uuid.uuid4().hex)
-        write_review(directory, value)
-        task['transcript_review'] = {
-            'status': 'pending',
-            'revision': value['revision'],
-            'count': len(value['items']),
-            'manual_check': False,
-        }
-        runtime.persist_task_runtime(task_id)
-        return {'queued': False, 'revision': value['revision']}
+        value = await revise_proposals(runtime, task_id, transcript['segments'], items, value)
+        return {'queued': False, 'revision': value['revision'], 'waiting_for_user': value['status'] == 'pending'}
+
+
+async def revise_proposals(runtime, task_id, segments, items, previous):
+    # Keep already accepted automatic corrections when a recheck does not mention them.
+    by_id = {item['id']: item for item in previous.get('auto_items', [])}
+    if not previous.get('manual_check'):
+        for item in previous.get('items', []):
+            by_id[item['id']] = {**item, 'suggestion': None, 'confidence': None}
+    by_id.update((item['id'], item) for item in items)
+    return await apply_proposals(runtime, task_id, segments, list(by_id.values()), previous=previous)
 
 
 async def review_transcript_output(runtime, task_id, request, segments, title, resume_directory=None):
@@ -450,31 +483,45 @@ async def confirm_review(task_id: str, body: Confirmation):
         transcript = runtime.load_transcript_result(directory)
         if not transcript or source_hash(transcript['segments']) != value.get('source_hash'):
             raise HTTPException(409, '字幕已变化，请刷新任务后重试')
-        segments = list(transcript['segments'])
         decisions = {item.id: item.text for item in body.decisions}
         ids = {item['id'] for item in value['items']}
         if len(decisions) != len(body.decisions) or (body.keep_original and body.decisions) or (not body.keep_original and set(decisions) != ids):
             raise HTTPException(422, '请确认全部疑点')
         if any(not text.strip() for text in decisions.values()): raise HTTPException(422, '字幕内容不能为空')
-        if any(type(item.get('segment_index')) is not int or not 0 <= item['segment_index'] < len(segments)
-               or item.get('original') != segments[item['segment_index']].text or item.get('id') != f"seg-{item['segment_index']}" for item in value['items']):
-            raise HTTPException(409, '待确认内容已变化，请刷新任务后重试')
-        if not body.keep_original:
-            for item in value['items']:
-                segments[item['segment_index']] = replace(segments[item['segment_index']], text=decisions[item['id']])
-        original = directory / 'transcript_original.json'
-        if not original.exists(): shutil.copy2(directory / 'transcript.json', original)
-        value.update(status='confirmed', confirmed_hash=source_hash(segments), decisions=[{'id': item['id'], 'text': segments[item['segment_index']].text} for item in value['items']])
-        try:
-            await runtime.write_transcript_files(task_id, segments, transcript)
-            write_review(directory, value)
-        except Exception:
-            await runtime.write_transcript_files(task_id, transcript['segments'], transcript)
-            raise
-        task['transcript_review'] = {'status': 'confirmed', 'revision': value['revision'], 'count': len(value['items'])}
-        task.update(step_name='字幕已确认', progress_message='字幕已确认，继续处理')
-        task['logs'].append('用户已确认字幕，继续处理')
-        runtime.persist_task_runtime(task_id)
-        event = task.get('_transcript_review_event')
-        if event: event.set()
+        await finish_review(runtime, task_id, value, transcript, decisions)
         return {'confirmed': True}
+
+
+async def finish_review(runtime, task_id, value, transcript, decisions):
+    directory = runtime.task_directory(task_id)
+    task = runtime.tasks[task_id]
+    segments = list(transcript['segments'])
+    automatic = value.get('auto_items', [])
+    items = value['items'] + automatic
+    if any(type(item.get('segment_index')) is not int or not 0 <= item['segment_index'] < len(segments)
+           or item.get('original') != segments[item['segment_index']].text
+           or item.get('id') != f"seg-{item['segment_index']}" for item in items):
+        raise HTTPException(409, '待确认内容已变化，请刷新任务后重试')
+    edits = {**decisions, **{item['id']: item['suggestion'] for item in automatic}}
+    for item in items:
+        if item['id'] in edits:
+            index = item['segment_index']
+            segments[index] = replace(segments[index], text=edits[item['id']])
+    original = directory / 'transcript_original.json'
+    if not original.exists():
+        shutil.copy2(directory / 'transcript.json', original)
+    value.update(status='confirmed', confirmed_hash=source_hash(segments),
+                 decisions=[{'id': item['id'], 'text': segments[item['segment_index']].text} for item in items])
+    try:
+        await runtime.write_transcript_files(task_id, segments, transcript)
+        write_review(directory, value)
+    except Exception:
+        await runtime.write_transcript_files(task_id, transcript['segments'], transcript)
+        raise
+    update_review_status(runtime, task_id, value)
+    task.update(step_name='字幕已确认', progress_message='字幕已确认，继续处理')
+    task['logs'].append('字幕校对完成，继续处理')
+    runtime.persist_task_runtime(task_id)
+    event = task.get('_transcript_review_event')
+    if event:
+        event.set()

@@ -1213,6 +1213,24 @@ select option, select optgroup { background: var(--surface); color: var(--text);
 .prompt-disclosure > summary:hover { color: var(--text); }
 .prompt-disclosure[open] > summary { margin-bottom: 12px; }
 .prompt-disclosure small { display: block; margin-top: 7px; }
+#agentPromptDialog .field + .field { margin-top: 14px; }
+#agentPromptPreview {
+    padding: 12px 14px;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--control-radius);
+    background: var(--surface-deep);
+    color: var(--text);
+    font-family: "Microsoft YaHei UI", "Segoe UI", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif;
+    font-size: calc(15px * var(--ui-font-scale, 1));
+    line-height: 1.65;
+    resize: vertical;
+}
+#agentPromptPreview:focus {
+    border-color: var(--blue);
+    outline: 2px solid var(--blue);
+    outline-offset: 2px;
+    box-shadow: none;
+}
 .source-controls { margin-top: 24px; }
 .submit-button { border-radius: 10px; }
 @media (max-width: 680px) {
@@ -1359,6 +1377,7 @@ input[type="checkbox"] {
 .config-section .field, .config-section > .field ~ .field { margin-top: var(--field-spacing); }
 .config-section .field:first-child, .config-section > summary + .field { margin-top: 0; }
 #agentExecutionSettings, #apiModelSettings, #apiConnectionSettings, #agentCliSettings { margin-top: var(--field-spacing); }
+#exportAgentPromptBtn { margin-block: 8px; }
 .config-section .field + .button { margin-top: var(--field-spacing); }
 .agent-execution-hint { margin-top: 8px; margin-bottom: 0; line-height: 1.65; }
 .config-section .mcp-note:empty, .config-section .llm-test-status:empty { display: none; }

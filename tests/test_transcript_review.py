@@ -68,6 +68,52 @@ async def test_confirmed_edit_releases_gate_and_preserves_raw_transcript_and_tim
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('unresolved', [False, True])
+async def test_high_confidence_is_automatic_and_only_unresolved_subtitles_block(source, unresolved):
+    task_id, directory, segments = source
+    issues = [{**question(), 'replacement': '0.001', 'confidence': .9}]
+    if unresolved:
+        issues.append(question(1))
+
+    async def complete(prompt):
+        return json.dumps({'issues': issues})
+
+    job = asyncio.create_task(review.check_and_confirm(main, task_id, segments, '课程', complete))
+    if unresolved:
+        await asyncio.sleep(0)
+        page = await review.get_review(task_id)
+        assert page['total'] == 1
+        assert [item['id'] for item in page['items']] == ['seg-1']
+        assert not job.done()
+        await review.confirm_review(task_id, review.Confirmation(revision=page['revision'], keep_original=True))
+    result = await asyncio.wait_for(job, 1)
+    assert result == [TranscriptSegment(0, 10, '学习率为 0.001。'), segments[1]]
+    assert main.tasks[task_id]['transcript_review']['status'] == 'confirmed'
+    original = json.loads((directory / 'transcript_original.json').read_text(encoding='utf-8'))
+    assert original['segments'][0]['text'] == segments[0].text
+    if not unresolved:
+        assert '_transcript_review_event' not in main.tasks[task_id]
+
+
+@pytest.mark.asyncio
+async def test_manual_agent_retry_resolves_last_doubt_without_human_confirmation(source):
+    task_id, _, segments = source
+    request = main.SummarizeRequest(output='transcript', generation_mode='agent', llm_config={})
+    job = asyncio.create_task(review.review_transcript_output(main, task_id, request, segments, '课程'))
+    await asyncio.sleep(0)
+    token = (await agent_queue.claim_job(task_id, agent_queue.Claim()))['claim_token']
+    initial = await agent_queue.report_transcript_issues(task_id, agent_queue.TranscriptIssues(claim_token=token, issues=[question()]))
+    assert initial['waiting_for_user']
+    page = await review.get_review(task_id)
+    await review.revise_with_ai(task_id, review.AIReviewRequest(revision=page['revision']))
+    issues = [{**question(), 'replacement': '0.001', 'confidence': .95}]
+    result = await agent_queue.report_transcript_issues(task_id, agent_queue.TranscriptIssues(claim_token=token, issues=issues))
+    assert not result['waiting_for_user'] and result['reload_material']
+    assert (await asyncio.wait_for(job, 1))[0].text == '学习率为 0.001。'
+    assert (await agent_queue.get_packet(task_id))['segments'][0]['text'] == '学习率为 0.001。'
+
+
+@pytest.mark.asyncio
 async def test_keep_original_is_explicit_and_failed_stale_requests_do_not_release_gate(source):
     task_id, _, segments = source
     value = review.begin_review(main, task_id, segments, review.validate_issues([question()], segments))
@@ -195,6 +241,13 @@ def test_corrections_replace_only_exact_unique_quotes_and_lower_ambiguous_confid
 def test_replacement_requires_valid_numeric_confidence(source, confidence):
     with pytest.raises(ValueError):
         review.validate_issues([{**question(), 'replacement': '0.001', 'confidence': confidence}], source[2])
+
+
+def test_overlapping_occurrences_of_same_quote_are_uncertain():
+    segments = [TranscriptSegment(0, 1, '哈哈哈')]
+    issues = [{'segment_index': 0, 'quote': '哈哈', 'replacement': '哈', 'confidence': .99, 'reason': '重复'}]
+    item = review.validate_issues(issues, segments)[0]
+    assert item['suggestion'] is None and item['confidence'] is None
 
 
 @pytest.mark.asyncio

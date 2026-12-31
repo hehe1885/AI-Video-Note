@@ -169,7 +169,7 @@ NOTE_IMAGE_REF_RE = re.compile(
     rf"(!\[[^\]]*\]\()(?:\./)?(?:{FRAMES_DIR_NAME}|images)/([^)]+)\)"
 )
 
-app = FastAPI(title="AI Video Note API", version="1.2.0")
+app = FastAPI(title="AI Video Note API", version="1.3.0")
 detailed_logs.startup(WORKSPACE_DIR, app.version)
 
 

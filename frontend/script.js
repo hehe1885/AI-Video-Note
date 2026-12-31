@@ -372,6 +372,22 @@ async function copyTextToClipboard(text, successLabel) {
 }
 
 function bindEvents() {
+    bindListener('exportAgentPromptBtn', 'click', () => {
+        if (!isAgentMode()) return;
+        refreshAgentPromptPreview();
+        byId('agentPromptDialog').showModal();
+    });
+    bindListener('agentPromptConnection', 'change', refreshAgentPromptPreview);
+    window.addEventListener('ui-language-changed', () => {
+        if (byId('agentPromptDialog')?.open) refreshAgentPromptPreview();
+    });
+    bindListener('copyAgentPromptBtn', 'click', () =>
+        copyTextToClipboard(byId('agentPromptPreview').value, '提示词已复制'));
+    bindListener('downloadAgentPromptBtn', 'click', () => {
+        const prompt = byId('agentPromptPreview').value;
+        const connection = byId('agentPromptConnection').value;
+        triggerBlobDownload(new Blob([prompt], {type: 'text/plain;charset=utf-8'}), '.txt', `ai-video-note-agent-${connection}.txt`);
+    });
     initSelectPickers();
     bindListener('generationMode', 'change', () => { persistGlobals(); updateGenerationSettings(); scheduleVisionCheck(); });
     bindListener('copyAgentPacketBtn', 'click', copyAgentPacket);
@@ -1309,6 +1325,8 @@ function updateSummaryStyleHint() {
 
 function updateGenerationSettings() {
     const agent = isAgentMode();
+    const exportPrompt = byId('exportAgentPromptBtn');
+    if (exportPrompt) exportPrompt.hidden = !agent || isTranscriptMode();
     if (byId('reasoningEffortField')) byId('reasoningEffortField').hidden = agent;
     for (const id of ['apiModelSettings', 'apiConnectionSettings']) {
         const element = byId(id);
@@ -1351,7 +1369,7 @@ function applyOutputMode() {
         if (hintRegion) hintRegion.inert = !transcript;
         const reviewEnabled = isTranscriptReviewEnabledFor('transcript');
         hint.textContent = reviewEnabled
-            ? '仅转录字幕：识别后会调用 AI 校对，模型与接入方式可在左侧「AI接入设置」配置。有修改建议时等待确认，再导出带时间轴的字幕。'
+            ? '仅转录字幕：识别后会调用 AI 校对，模型与接入方式可在左侧「AI接入设置」配置。需要人工核对时，确认疑点后再导出带时间轴的字幕。'
             : '仅转录字幕：已关闭字幕模式 AI 核对，识别完成后将直接导出带时间轴的字幕，无需调用模型或填写 API Key。';
     }
     toggleImageLayout();
@@ -2646,11 +2664,8 @@ function validationError(message) {
     return null;
 }
 
-function buildSummarizeConfig(
-    videoUrl, uploadTaskId, resumeTaskId = null, forceRestart = false, transcriptOnly = false
-) {
-    const config = {
-        video_url: videoUrl,
+function buildRecognitionSettings(forceRestart) {
+    return {
         prefer_subtitles: true,
         whisper_model: byId('whisperModel').value,
         whisper_language: byId('whisperLanguage').value || 'auto',
@@ -2659,6 +2674,165 @@ function buildSummarizeConfig(
         processing_mode: forceRestart ? 'restart' : 'reuse',
         transcript_review_mode: selectedTranscriptReviewMode()
     };
+}
+
+function buildNoteGenerationSettings(agent) {
+    const config = {};
+    const audio = byId('sourceType').value === 'audio';
+    const timed = !audio && timedScreenshotEnabled();
+    const density = audio || timed ? 'none' : selectedScreenshotDensity();
+    const vision = agent ? visionPreference : visionCapability === 'supported' && byId('visionScreenshots').checked;
+    config.vision_screenshots = density !== 'none' && vision;
+    config.auto_crop_screenshots = config.vision_screenshots === true && cropPreference;
+    config.timed_screenshots = timed;
+    config.screenshot_density = density;
+    config.include_screenshots = screenshotsEnabled();
+    if (timed) config.screenshot_interval = Number(byId('screenshotInterval').value);
+    config.video_resolution = Number(byId('videoResolution').value) || 720;
+    config.video_encoding = byId('videoEncoding')?.value || 'compatibility';
+    config.video_download_directory = byId('videoDownloadDirectory').value.trim();
+    config.timeline_mode = byId('timelineMode').value || 'all';
+    config.source_link_position = byId('sourceLinkPosition').value || 'end';
+    config.text_detail = byId('textDetail').value || 'detailed';
+    config.note_format = selectedNoteFormat();
+    const obsidian = isObsidianNote();
+    config.note_save_directory = obsidian ? '' : byId('noteSaveDirectory').value.trim();
+    config.summary_style = byId('summaryStyle').value;
+    config.note_language = byId('noteLanguage').value;
+    config.ai_commentary_position = selectedAiCommentaryPosition();
+    config.ai_commentary = config.ai_commentary_position !== 'none';
+    config.custom_prompt = byId('customPrompt').value.trim();
+    config.obsidian_tags = obsidian && byId('obsidianTags').checked;
+    config.obsidian_callouts = obsidian && byId('obsidianCallouts').checked;
+    if (obsidian) {
+        const follow = byId('obsidianFollowConfig').checked;
+        config.obsidian_properties = byId('obsidianProperties').checked;
+        config.obsidian = {
+            vault: byId('obsidianVault').value.trim(),
+            note_folder: byId('obsidianNoteFolder').value.trim(),
+            follow_obsidian_config: follow,
+            ...(!follow && {
+                attachment_mode: byId('obsidianAttachmentMode').value,
+                attachment_folder: byId('obsidianAttachmentFolder').value.trim(),
+                link_format: byId('obsidianLinkFormat').value || 'relative',
+                use_markdown_links: byId('obsidianLinkSyntax').value !== 'wiki'
+            })
+        };
+    }
+    return config;
+}
+
+function buildAgentPrompt(connection) {
+    const settings = {
+        ...buildRecognitionSettings(selectedProcessingMode() === 'restart'),
+        ...buildNoteGenerationSettings(true)
+    };
+    const translate = text => window.AIVideoNoteI18n?.translate?.(text) ?? text;
+    const text = (message, ...values) => translate(message).replace(/\{(\d+)\}/g, (_, index) => values[index]);
+    const option = (id, value) => {
+        const choice = [...byId(id).options].find(item => item.value === String(value));
+        return choice ? translate(choice.textContent.trim()) : String(value);
+    };
+    const route = connection === 'skill'
+        ? text('使用已安装的 AI Video Note Skill，按下面的要求创建 Agent 笔记任务。')
+        : text('通过地址为 {0} 的 AI Video Note MCP 连接创建 Agent 笔记任务。请把下面的要求作为任务设置提交。', mcpSseUrl());
+    const note = [
+        text('笔记内容'),
+        text('用{0}撰写笔记，采用“{1}”风格，文字详略选“{2}”。',
+            option('noteLanguage', settings.note_language), option('summaryStyle', settings.summary_style),
+            option('textDetail', settings.text_detail)),
+        settings.timeline_mode === 'none'
+            ? text('笔记中不添加时间线。')
+            : text('笔记里的时间线位置选“{0}”。', option('timelineMode', settings.timeline_mode)),
+        text({
+            none: '不添加 AI 点评。',
+            start: '在笔记开头单独添加 AI 点评。',
+            end: '在笔记末尾单独添加 AI 点评。'
+        }[settings.ai_commentary_position]),
+        text({
+            none: '不添加视频链接。',
+            start: '把原视频链接放在笔记开头。',
+            end: '把原视频链接放在笔记末尾。'
+        }[settings.source_link_position])
+    ];
+    const recognition = [
+        text('字幕与转写'),
+        settings.processing_mode === 'reuse'
+            ? text('优先复用已有字幕。没有时获取平台字幕，必要时进行语音识别。')
+            : text('重新获取平台字幕，没有字幕时重新识别音频。'),
+        text('AI 字幕核对选“{0}”。导出的字幕保留原始时间轴。',
+            option('transcriptReviewMode', settings.transcript_review_mode)),
+        text('本地转写使用 Whisper 的 {0} 模型，转写语种选“{1}”。',
+            settings.whisper_model, option('whisperLanguage', settings.whisper_language)),
+        settings.use_gpu ? text('启用转写的显卡加速，由软件自动选择显卡。') : text('转写使用 CPU。')
+    ];
+    const screenshots = [text('配图与视频')];
+    if (settings.timed_screenshots) {
+        screenshots.push(text('从视频开头每隔 {0} 秒截一张图，不使用 AI 选图、视觉核对或自动裁剪。', settings.screenshot_interval));
+    } else if (settings.include_screenshots) {
+        screenshots.push(
+            text('按字幕由 AI 选图，配图密度为“{0}”，不定时截图。', option('screenshotDensity', settings.screenshot_density)),
+            settings.vision_screenshots ? text('逐张视觉核对候选截图。') : text('关闭候选截图的视觉核对。'),
+            settings.auto_crop_screenshots ? text('允许保守地自动裁剪选中的截图。') : text('保留截图全图。')
+        );
+    } else {
+        screenshots.push(text('笔记中不插入截图。'));
+    }
+    screenshots.push(
+        text('截图用的视频编码选“{0}”，下载清晰度上限为 {1}p。',
+            option('videoEncoding', settings.video_encoding), settings.video_resolution),
+        settings.video_download_directory
+            ? text('把视频下载到“{0}”。', settings.video_download_directory)
+            : text('使用软件默认的视频下载文件夹。')
+    );
+    const output = [text('保存与导出'), text('将笔记导出为“{0}”。', option('formatSelect', settings.note_format))];
+    const obsidian = settings.obsidian;
+    if (obsidian) {
+        output.push(
+            obsidian.vault ? text('使用 Obsidian 仓库“{0}”。', obsidian.vault) : text('请先向我确认 Obsidian 仓库位置。'),
+            obsidian.note_folder ? text('将笔记存到仓库内的 {0} 文件夹。', obsidian.note_folder) : text('将笔记存到仓库根目录。')
+        );
+        if (obsidian.follow_obsidian_config) {
+            output.push(text('图片存放位置、链接语法和链接路径格式跟随 Obsidian 仓库设置。'));
+        } else {
+            output.push(text('图片存放位置选“{0}”。', option('obsidianAttachmentMode', obsidian.attachment_mode)));
+            if (['note_subfolder', 'specified_folder'].includes(obsidian.attachment_mode) && obsidian.attachment_folder) {
+                output.push(text('附件文件夹填写“{0}”。', obsidian.attachment_folder));
+            }
+            output.push(text('图片链接用{0}语法，路径选“{1}”。',
+                option('obsidianLinkSyntax', obsidian.use_markdown_links ? 'markdown' : 'wiki'),
+                option('obsidianLinkFormat', obsidian.link_format)));
+        }
+        output.push([
+            settings.obsidian_tags ? text('添加主题标签。') : text('不添加主题标签。'),
+            settings.obsidian_callouts ? text('使用提示块。') : text('不使用提示块。'),
+            settings.obsidian_properties ? text('生成笔记属性。') : text('不生成笔记属性。')
+        ].join(window.AIVideoNoteI18n?.language === 'en' ? ' ' : ''));
+    } else {
+        output.push(settings.note_save_directory ? text('将笔记保存到“{0}”。', settings.note_save_directory)
+            : text('使用软件默认的笔记保存文件夹。'));
+    }
+    const sections = [
+        text('请使用 AI Video Note 生成笔记。使用我提供的视频来源。如果我还没提供，请先询问。'),
+        route,
+        note.join('\n'),
+        recognition.join('\n'),
+        screenshots.join('\n'),
+        output.join('\n')
+    ];
+    if (settings.custom_prompt) sections.push(text('我的补充要求') + '\n' + settings.custom_prompt);
+    sections.push(text('等素材准备好后领取任务，读完全部字幕，再按这些要求校对、配图和撰写。软件要求人工确认时请先暂停。提交笔记后，告诉我保存位置或提供下载链接。'));
+    return sections.join('\n\n') + '\n';
+}
+
+function refreshAgentPromptPreview() {
+    byId('agentPromptPreview').value = buildAgentPrompt(byId('agentPromptConnection').value);
+}
+
+function buildSummarizeConfig(
+    videoUrl, uploadTaskId, resumeTaskId = null, forceRestart = false, transcriptOnly = false
+) {
+    const config = {video_url: videoUrl, ...buildRecognitionSettings(forceRestart)};
     // 分 P 面板可见时显式下发勾选页码（全选也下发：显式指定优先于 URL ?p=N 规则）
     if (videoUrl && biliPagesPanelVisible()) {
         const pages = checkedBiliPages();
@@ -2689,46 +2863,11 @@ function buildSummarizeConfig(
             model: modelConfig.model
         };
         if (typedKey) llmConfig.api_key = typedKey;
-        config.vision_screenshots = visionCapability === 'supported' && byId('visionScreenshots').checked && byId('sourceType').value !== 'audio' && !timedScreenshotEnabled() && selectedScreenshotDensity() !== 'none';
-        config.timed_screenshots = byId('sourceType').value !== 'audio' && timedScreenshotEnabled();
-        config.screenshot_density = byId('sourceType').value === 'audio' || config.timed_screenshots ? 'none' : selectedScreenshotDensity();
-        config.include_screenshots = screenshotsEnabled();
-        if (config.timed_screenshots) config.screenshot_interval = Number(byId('screenshotInterval').value);
-        config.video_resolution = Number(byId('videoResolution').value) || 720;
-        config.video_encoding = byId('videoEncoding')?.value || 'compatibility';
-        config.video_download_directory = byId('videoDownloadDirectory').value.trim();
-        config.timeline_mode = byId('timelineMode').value || 'all';
-        config.source_link_position = byId('sourceLinkPosition').value || 'end';
-        config.text_detail = byId('textDetail').value || 'detailed';
-        config.note_format = selectedNoteFormat();
-        config.note_save_directory = isObsidianNote() ? '' : byId('noteSaveDirectory').value.trim();
-        config.summary_style = byId('summaryStyle').value;
-        config.note_language = byId('noteLanguage').value;
-        config.ai_commentary_position = selectedAiCommentaryPosition();
-        config.ai_commentary = config.ai_commentary_position !== 'none';
-        config.custom_prompt = byId('customPrompt').value.trim();
-        config.obsidian_tags = isObsidianNote() && byId('obsidianTags').checked;
-        config.obsidian_callouts = isObsidianNote() && byId('obsidianCallouts').checked;
-        if (isObsidianNote()) config.obsidian_properties = byId('obsidianProperties').checked;
-        if (isObsidianNote()) {
-            config.obsidian = {
-                vault: byId('obsidianVault').value.trim(),
-                note_folder: byId('obsidianNoteFolder').value.trim(),
-                follow_obsidian_config: byId('obsidianFollowConfig').checked,
-                ...(!byId('obsidianFollowConfig').checked && {
-                    attachment_mode: byId('obsidianAttachmentMode').value,
-                    attachment_folder: byId('obsidianAttachmentFolder').value.trim(),
-                    link_format: byId('obsidianLinkFormat').value || 'relative',
-                    use_markdown_links: byId('obsidianLinkSyntax').value !== 'wiki'
-                })
-            };
-        }
+        Object.assign(config, buildNoteGenerationSettings(isAgentMode()));
         config.reasoning_effort = byId('reasoningEffort').value;
         config.generation_mode = isAgentMode() ? "agent" : "api";
         if (isAgentMode()) Object.assign(config, agentExecutionConfig());
         config.llm_config = isAgentMode() ? {} : llmConfig;
-        if (isAgentMode()) config.vision_screenshots = visionPreference && byId("sourceType").value !== "audio" && !timedScreenshotEnabled() && selectedScreenshotDensity() !== "none";
-        config.auto_crop_screenshots = config.vision_screenshots === true && cropPreference;
     }
 
     // 平台字幕（B 站 AI 字幕 / 抖音）两条路都要靠凭据，与是否调用大模型无关

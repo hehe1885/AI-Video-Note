@@ -1,45 +1,15 @@
-# 1.2.0
+# AI Video Note 1.3.0
 
-## Obsidian 导出
+## 更新内容
 
-- 可跟随仓库的附件位置、Wiki 或 Markdown 链接语法及路径格式，也可手动设置。
-- 支持选择仓库、笔记和附件文件夹，并预览保存位置。
-- 修复多级笔记目录的截图引用，统一处理大小写、URL 编码及重复引用。笔记默认以标题命名，重名时才追加去重后缀。
+- 新增 Agent 提示词导出，支持选择 MCP 或 Skill，并根据当前设置生成中文或英文的易读任务说明。
+- 优化字幕 AI 校对，高可信修正自动应用，人工校对集中处理存疑片段。支持 API 和 Agent 校对流程。
+- 改进提示词预览字体、布局和导出入口。
 
-## 转写与安装
+## What's new
 
-- Whisper 支持自动检测、锁定中文或锁定英语。随包 CLI 新增视频编码和字幕校对模式参数。
-- Windows x64 安装包的语言选择窗口显示中英文提示。
+- Export readable Agent prompts for MCP or Skill, in Chinese or English, using the current settings.
+- Improve AI subtitle proofreading by automatically applying high-confidence corrections and requesting human review for uncertain passages in API and Agent workflows.
+- Improve the prompt preview typography, layout, and export access.
 
-下载 `AI-Video-Note-1.2.0-Setup-x64.exe` 安装。
-
-## Changes in 1.2.0
-
-- Read Obsidian vault settings for attachments and links, with manual overrides and folder pickers.
-- Fix screenshot links in nested note folders and use the video title as the default filename.
-- Add Whisper language selection and CLI switches for video encoding and subtitle review.
-- Show bilingual language selection instructions in Windows Setup.
-
-## 中文
-
-AI Video Note：把视频和音频整理成笔记的本地桌面工具，支持中英文界面。
-
-- 视频链接与本地媒体输入、字幕提取和本地语音识别。
-- API / Agent 笔记生成、时间线、截图及多种导出格式。
-- 长任务进度保存、历史记录、材料复用和缓存管理。
-
-首次使用请自行配置 AI 通道，并按需下载语音识别模型。发布包不包含个人配置、登录凭据、历史任务或预装模型。安装说明见仓库中的 `README.md`。
-
-[通过 Ko-fi 支持开发](https://ko-fi.com/hehe1885)
-
-## English
-
-AI Video Note is a local desktop tool for turning video and audio into notes, with Chinese and English interfaces.
-
-- Video links and local media, subtitle extraction and local speech recognition.
-- API / Agent note generation, timestamps, screenshots and multiple export formats.
-- Saved progress for long tasks, history, material reuse and cache management.
-
-Configure your own AI connection and download speech recognition models as needed. The distribution contains no personal settings, account credentials, historical tasks or preinstalled models. See `README.en.md` in the repository for setup instructions.
-
-[Support development on Ko-fi](https://ko-fi.com/hehe1885)
+[通过 Ko-fi 支持开发 / Support development on Ko-fi](https://ko-fi.com/hehe1885)

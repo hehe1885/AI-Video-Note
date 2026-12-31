@@ -60,6 +60,16 @@ POSITIONS = ("none", "start", "end")
 TEXT_DETAILS = ("brief", "standard", "detailed")
 NOTE_LANGUAGES = ("zh-CN", "en")
 OBSIDIAN_ATTACHMENT_MODES = ("vault_root", "note_folder", "note_subfolder", "specified_folder")
+# Keep in sync with AGENT_PROMPT_FIELDS in the MCP server. The Skill can run standalone.
+AGENT_PROMPT_FIELDS = frozenset({
+    "prefer_subtitles", "whisper_model", "whisper_language", "use_gpu", "gpu_backend",
+    "processing_mode", "transcript_review_mode", "note_format", "note_language",
+    "summary_style", "timeline_mode", "source_link_position", "text_detail",
+    "ai_commentary", "ai_commentary_position", "custom_prompt", "include_screenshots",
+    "screenshot_density", "vision_screenshots", "auto_crop_screenshots", "timed_screenshots",
+    "screenshot_interval", "video_resolution", "video_encoding", "video_download_directory",
+    "note_save_directory", "obsidian", "obsidian_tags", "obsidian_callouts", "obsidian_properties",
+})
 AGENT_ACTIONS = (
     "list-jobs",
     "claim",
@@ -398,6 +408,18 @@ def read_text_input(file_path: str | None, inline_value: str | None, label: str)
     if inline_value is not None:
         return inline_value
     die(f"请提供{label}（可通过文件或 - 从标准输入读取）")
+
+
+def load_agent_prompt_settings(path: str) -> dict:
+    try:
+        settings = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError) as error:
+        die(f"无法读取提示词设置文件：{error}")
+    if not isinstance(settings, dict):
+        die("提示词设置文件必须包含一个 JSON 对象")
+    if unknown := settings.keys() - AGENT_PROMPT_FIELDS:
+        die(f"不支持的 Agent 提示词设置：{', '.join(sorted(unknown))}")
+    return settings
 
 
 def build_extra_summarize_fields(args) -> dict:
@@ -754,6 +776,7 @@ def main() -> None:
         help="以 Agent 模式创建笔记任务（使用调用方自身的模型生成笔记、配图并回传导出，无需软件 API Key）",
     )
     parser.add_argument("--claim", action="store_true", help="创建 Agent 任务 reaching awaiting_agent 后自动领取并返回 claim_token")
+    parser.add_argument("--settings-file", help="与 --agent-note 一起使用，读取界面导出提示词内的 JSON 设置")
     parser.add_argument(
         "--transcript-only",
         action="store_true",
@@ -842,6 +865,8 @@ def main() -> None:
     action = args.action
     if not action and args.source in AGENT_ACTIONS:
         action = args.source
+    if args.settings_file and (action or not args.agent_note):
+        die("--settings-file 需用于创建 --agent-note 任务")
     if action:
         try:
             run_agent_action(action, args)
@@ -865,6 +890,7 @@ def main() -> None:
     if transcript_only and (args.include_screenshots or args.screenshot_density not in (None, "none") or args.vision_screenshots or args.auto_crop_screenshots or args.timed_screenshots):
         die('仅转录字幕不做截图，请去掉截图相关参数')
 
+    settings = load_agent_prompt_settings(args.settings_file) if args.settings_file else {}
     base = find_service(auto_start=not args.no_auto_start)
     print(f"[AI Video Note] 服务已连接：{base}")
 
@@ -915,6 +941,7 @@ def main() -> None:
 
     payload["whisper_language"] = args.whisper_language
     payload["transcript_review_mode"] = args.transcript_review_mode
+    payload.update(settings)
 
     if source_path.is_file():
         payload["upload_task_id"] = upload_file(base, source_path)

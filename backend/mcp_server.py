@@ -48,7 +48,7 @@ mcp = FastMCP(
         "网页 agent 队列：用户说处理待生成笔记时，用 list_agent_note_jobs → claim_agent_note_job → get_agent_note_material 读取全部分页；按网页选项用你自己的模型生成，再 submit_agent_note_result 回传供网页下载。需要截图时使用 capture_agent_note_screenshots；视觉核对用 view_agent_note_screenshot。不读取 API Key，不调用 summarize_video 代替这个流程。\n"
         "AI Video Note 本地视频处理服务：输入 B 站 / YouTube 等视频链接，可拿到带时间轴的转录或成品笔记。\n"
         "**先选路线**：如果你（宿主 agent）本身就有可用的模型，优先用 transcribe_video 提交 + "
-        "领取校对任务，读取全部材料并上报 report_agent_transcript_issues（无修改也须空列表），有建议等待用户确认，再 get_transcript 取正文——这条路不需要 API Key，转录内容由你自己组织结构与风格，"
+        "领取校对任务，读取全部材料并上报 report_agent_transcript_issues（无修改也须空列表），只在 waiting_for_user 为 true 时等待用户确认，再 get_transcript 取正文——这条路不需要 API Key，转录内容由你自己组织结构与风格，"
         "不受内置笔记模板限制；只有用户明确要一份成品笔记、或视频很长希望后台跑完时，"
         "才用 summarize_video（它按本机保存的 Key 调大模型，产出固定风格的 Markdown 笔记）。\n"
         "两条路的任务状态是同一份：提交后用 wait_for_task 等终态（默认等待 120 秒，单次最长 600 秒，可重复调用），"
@@ -708,6 +708,17 @@ async def _agent_request(method, path, payload=None, params=None):
         raise RuntimeError(str(exc.detail)) from exc
 
 
+AGENT_PROMPT_FIELDS = frozenset({
+    "prefer_subtitles", "whisper_model", "whisper_language", "use_gpu", "gpu_backend",
+    "processing_mode", "transcript_review_mode", "note_format", "note_language",
+    "summary_style", "timeline_mode", "source_link_position", "text_detail",
+    "ai_commentary", "ai_commentary_position", "custom_prompt", "include_screenshots",
+    "screenshot_density", "vision_screenshots", "auto_crop_screenshots", "timed_screenshots",
+    "screenshot_interval", "video_resolution", "video_encoding", "video_download_directory",
+    "note_save_directory", "obsidian", "obsidian_tags", "obsidian_callouts", "obsidian_properties",
+})
+
+
 @mcp.tool()
 async def create_agent_note_job(
     video_url: str,
@@ -720,11 +731,13 @@ async def create_agent_note_job(
     source_link_position: str = "end",
     custom_prompt: str = "",
     ai_commentary_position: str | None = None,
+    settings: dict[str, Any] | None = None,
 ) -> dict:
     """在聊天中直接提交视频链接生成笔记材料，无需网页或 API Key。
 
+    可将网页“导出提示词”描述的选项整理为 settings 对象，软件优先使用其中的设置。
     提交前询问用户尚未指定的必要选项（格式、风格、配图），允许用户接受默认值。
-    note_format: markdown/docx/pdf/enex/html/txt/png/json；screenshot_density: none/few/medium/many。
+    note_format: markdown/obsidian/docx/pdf/enex/html/txt/png/json；screenshot_density: none/few/medium/many。
     ai_commentary_position: none/start/end；未指定时兼容旧 ai_commentary 开关。
     返回 task_id 后等待材料准备，再 claim_agent_note_job、读取全部材料分页，
     用当前聊天模型生成并 submit_agent_note_result 回传。不要调用 summarize_video。
@@ -734,6 +747,10 @@ async def create_agent_note_job(
                    note_format=note_format, summary_style=summary_style, ai_commentary=ai_commentary, ai_commentary_position=ai_commentary_position, note_language=note_language,
                    screenshot_density=screenshot_density, timeline_mode=timeline_mode,
                    source_link_position=source_link_position, custom_prompt=custom_prompt)
+    if settings is not None:
+        if unknown := settings.keys() - AGENT_PROMPT_FIELDS:
+            raise ValueError(f"不支持的 Agent 提示词设置：{', '.join(sorted(unknown))}")
+        payload.update(settings)
     cookie = await _resolve_bili_cookie(backend, None, None, None)
     if cookie:
         payload["bilibili_cookie"] = cookie
@@ -814,11 +831,12 @@ async def submit_agent_note_result(task_id: str, claim_token: str, markdown: str
 
 @mcp.tool()
 async def report_agent_transcript_issues(task_id: str, claim_token: str, issues: list[dict]) -> dict:
-    """校对全部字幕后上报结果（无修改也须空列表），有建议会弹出网页确认窗口。
+    """校对全部字幕后上报结果（无修改也须空列表），只对存疑内容弹出网页确认窗口。
     每项含 segment_index、逐字 quote、reason、replacement（仅替换quote或null）、confidence（0到1自评或null）。
     仅修正上下文明确的错误；不确定的专名/数字/命令用null，可信度不是实测准确率。
 
     waiting_for_user=True 时暂停成稿，通知用户打开 web_path 确认；确认后重新读取全部材料。
+    reload_material=True 时字幕已更新，请直接重新读取全部材料后继续。
     不要把存疑标记写入笔记，也不能代替用户确认。长时间等待时使用 renew 续期。
     """
     return await _agent_request('POST', f'/api/agent/jobs/{task_id}/transcript-issues', {'claim_token': claim_token, 'issues': issues})

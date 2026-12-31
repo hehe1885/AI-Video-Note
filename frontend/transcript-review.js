@@ -254,6 +254,11 @@
     function updateAccepted(state) {
         const accepted = state.accepted || new Map();
         state.rows?.forEach((row, id) => { row.hidden = accepted.has(id) && !state.showAccepted; });
+        const high = node('transcriptReviewHighBtn');
+        if (high) {
+            high.hidden = !state.items.some(item => item.confidence >= .9 && item.suggestion &&
+                item.suggestion !== item.original && !accepted.has(item.id));
+        }
         const button = node('transcriptReviewResolvedBtn');
         if (button) {
             button.hidden = !accepted.size;
@@ -459,7 +464,7 @@
         });
         node('transcriptReviewDescription').textContent = state.manual
             ? '自动检查未完成。请核对以下字幕，确认原文或修改后继续。'
-            : 'AI已完成字幕校对。请核对修改建议，确认后继续处理。';
+            : '高可信修正会自动应用。请确认下方存疑的字幕，可保留原文或修改。';
         node('transcriptReviewStatus').textContent = '';
         setModalControlDisabled(false);
         setModalAuxDisabled(Boolean(state.aiBusy));
@@ -675,6 +680,10 @@
             if (data.queued) {
                 state.pendingDrafts = drafts;
                 node('transcriptReviewStatus').textContent = '已记录AI校对请求，请让Agent读取当前任务并提交建议。';
+            } else if (data.waiting_for_user === false) {
+                clearTask(state.taskId);
+                if (state.taskId === currentTaskId) schedulePoll(state.taskId, 0);
+                else window.scheduleBackgroundTaskSync?.(0);
             } else {
                 state.revision = data.revision;
                 stopAudio(state, true);

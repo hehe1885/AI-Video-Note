@@ -247,7 +247,7 @@ async def get_packet(task_id: str, offset: int = 0, limit: int = 100):
         transcript_review=bool(data.get("requires_transcript_review", True)),
     )
     if settings.get('output') == 'transcript':
-        prompt = '此任务只输出字幕，不生成笔记。请先校对全部分段，通过转写疑点接口上报 issues（无修改也须上报空列表）。每项包含 segment_index、逐字原文 quote、replacement（仅替换quote或null）、reason、confidence（0到1的模型自评或null）。有建议时等待用户确认，不要猜测不确定的专名、数值和命令，不提交笔记正文。'
+        prompt = '此任务只输出字幕，不生成笔记。请先校对全部分段，通过转写疑点接口上报 issues（无修改也须上报空列表）。每项包含 segment_index、逐字原文 quote、replacement（仅替换quote或null）、reason、confidence（0到1的模型自评或null）。上下文明确支持唯一改法时才使用 0.9 及以上。不猜测不确定的专名、数值和命令。waiting_for_user 为 true 时等待用户确认；完成后读取导出的字幕。'
     if app().tasks[task_id].get('_transcript_ai_requested'):
         prompt += '\n用户点击了AI校对，请重新生成带 replacement 和 confidence 的校对建议并上报。'
     if sum(len(str(segment.get('text', ''))) for segment in segments) > 10000:
@@ -271,42 +271,36 @@ class TranscriptIssues(BaseModel):
 async def report_transcript_issues(task_id: str, body: TranscriptIssues):
     m = app()
     pending(task_id)
-    lease(task_id, body.claim_token)
-    from .transcript_review import validate_issues, begin_review, read_review, write_review, source_hash
-    transcript = m.load_transcript_result(m.task_directory(task_id))
-    if not transcript: raise HTTPException(409, '转录资料尚未准备好')
-    try:
-        items = validate_issues(body.issues, transcript['segments'])
-    except ValueError as error:
-        raise HTTPException(422, '疑点必须对应实际转录原文') from error
-    old = read_review(m.task_directory(task_id))
-    if old.get('status') == 'pending':
-        if m.tasks[task_id].pop('_transcript_ai_requested', False):
-            by_id = {item['id']: item for item in items}
-            for previous in old.get('items', []):
-                by_id.setdefault(previous['id'], {**previous, 'suggestion': None, 'confidence': None})
-            old.update(items=list(by_id.values()), revision=uuid.uuid4().hex, manual_check=False)
-            write_review(m.task_directory(task_id), old)
-            m.tasks[task_id]['transcript_review'] = {'status': 'pending', 'revision': old['revision'], 'count': len(old['items']), 'manual_check': False}
-            m.persist_task_runtime(task_id)
-        return {'waiting_for_user': True, 'web_path': '/?task=' + task_id}
-    if old.get('status') == 'confirmed' and old.get('confirmed_hash') == source_hash(transcript['segments']):
-        confirmed = {item['id'] for item in old.get('items', [])}
-        items = [item for item in items if item['id'] not in confirmed]
-    if items:
-        begin_review(m, task_id, transcript['segments'], items)
-        event = m.tasks[task_id].get('_transcript_checked_event')
-        if event: event.set()
-        return {'waiting_for_user': True, 'web_path': '/?task=' + task_id}
-    if old.get('status') != 'confirmed':
-        value = {'status': 'clear', 'revision': uuid.uuid4().hex, 'source_hash': source_hash(transcript['segments']),
-                 'confirmed_hash': source_hash(transcript['segments']), 'items': [], 'manual_check': False, 'policy_version': 'proofread-v2'}
-        write_review(m.task_directory(task_id), value)
-        m.tasks[task_id]['transcript_review'] = {'status': 'clear', 'revision': value['revision'], 'count': 0}
-    m.persist_task_runtime(task_id)
-    event = m.tasks[task_id].get('_transcript_checked_event')
-    if event: event.set()
-    return {'waiting_for_user': False, 'web_path': '/?task=' + task_id}
+    task = m.tasks[task_id]
+    from .transcript_review import apply_proposals, read_review, revise_proposals, source_hash, validate_issues
+    async with task.setdefault('_transcript_review_lock', asyncio.Lock()):
+        pending(task_id)
+        lease(task_id, body.claim_token)
+        directory = m.task_directory(task_id)
+        transcript = m.load_transcript_result(directory)
+        if not transcript:
+            raise HTTPException(409, '转录资料尚未准备好')
+        segments = transcript['segments']
+        value = read_review(directory)
+        checksum = source_hash(segments)
+        pending_review = value.get('status') == 'pending' and value.get('source_hash') == checksum
+        confirmed = value.get('status') == 'confirmed' and value.get('confirmed_hash') == checksum
+        if not confirmed and (not pending_review or task.get('_transcript_ai_requested')):
+            try:
+                items = validate_issues(body.issues, segments)
+            except ValueError as error:
+                raise HTTPException(422, '疑点必须对应实际转录原文') from error
+            if pending_review:
+                value = await revise_proposals(m, task_id, segments, items, value)
+                task.pop('_transcript_ai_requested', None)
+                m.persist_task_runtime(task_id)
+            else:
+                value = await apply_proposals(m, task_id, segments, items)
+        event = task.get('_transcript_checked_event')
+        if event:
+            event.set()
+        return {'waiting_for_user': value['status'] == 'pending', 'web_path': '/?task=' + task_id,
+                'reload_material': value['status'] == 'confirmed'}
 
 
 async def extract_job_frames(m, task_id, times, data):
