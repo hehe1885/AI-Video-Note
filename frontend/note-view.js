@@ -221,7 +221,7 @@ async function downloadSummary() {
         await exportSummaryImage();
         return;
     }
-    if (['docx', 'pdf', 'enex', 'html'].includes(format)) {
+    if (['docx', 'docx-gongwen', 'pdf', 'enex', 'html'].includes(format)) {
         await downloadMarkdownFile(format);
         return;
     }
@@ -434,7 +434,7 @@ async function downloadMarkdownFile(format = 'markdown') {
         const response = await fetch(`${API_BASE}/download/${encodeURIComponent(taskId)}${format !== 'markdown' ? '?format=' + encodeURIComponent(format) : ''}`);
         if (!response.ok) throw new Error(await extractErrorMessage(response, '下载失败'));
         const filename = serverFilename(response);
-        const extension = ['docx', 'pdf', 'enex', 'html'].includes(format) ? '.' + format : '.md';
+        const extension = ['docx', 'docx-gongwen', 'pdf', 'enex', 'html'].includes(format) ? (format === 'docx-gongwen' ? '.docx' : '.' + format) : '.md';
         triggerBlobDownload(await response.blob(), extension, filename || noteFileName(extension, downloadName));
         showToast(
             /\.zip$/i.test(filename) ? '笔记与截图已打包下载，解压后 .md 里才显示截图' : '下载已开始',

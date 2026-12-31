@@ -1671,6 +1671,15 @@ class VideoProcessor:
     ) -> str:
         if subtitle_url.startswith("//"):
             subtitle_url = "https:" + subtitle_url
+        if cookie and cookie.get("cookies_txt") and VideoProcessor._cookie_domain_for_url(referer) == ".youtube.com":
+            from yt_dlp.networking import Request
+            cookie_file = VideoProcessor._write_cookie_file(cookie, ".youtube.com")
+            try:
+                with yt_dlp.YoutubeDL({"cookiefile": str(cookie_file), "quiet": True, "socket_timeout": 30}) as ydl:
+                    with ydl.urlopen(Request(subtitle_url, headers={"Referer": referer, **(extra_headers or {})})) as response:
+                        return response.read().decode("utf-8-sig", errors="replace")
+            finally:
+                cookie_file.unlink(missing_ok=True)
         headers = {
             "Referer": referer,
             "User-Agent": VideoProcessor.BILI_USER_AGENT,
@@ -1713,6 +1722,15 @@ class VideoProcessor:
         """
         if not cookie:
             return None
+        if domain == ".youtube.com":
+            from .config_store import normalize_youtube_cookies_txt
+            if not cookie.get("cookies_txt"):
+                return None
+            content, _ = normalize_youtube_cookies_txt(cookie["cookies_txt"])
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", delete=False,
+                                             prefix="ai-video-note-youtube-", suffix=".txt") as output:
+                output.write(content)
+            return Path(output.name)
         if domain == ".bilibili.com":
             mapping = (
                 ("SESSDATA", cookie.get("sessdata")),
@@ -1775,6 +1793,8 @@ class VideoProcessor:
     @staticmethod
     def _cookie_domain_for_url(url: str) -> str:
         host = (urlparse(url).hostname or "").lower()
+        if host in {"youtube.com", "youtu.be"} or host.endswith(".youtube.com"):
+            return ".youtube.com"
         if host == "iesdouyin.com" or host.endswith(".iesdouyin.com"):
             return ".iesdouyin.com"
         if host == "douyin.com" or host.endswith(".douyin.com"):

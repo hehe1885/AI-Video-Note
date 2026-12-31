@@ -12,7 +12,7 @@ from markdown_it import MarkdownIt
 from .note_markdown import normalize_bold_spacing
 
 IMAGE = re.compile(r'(!\[[^\]]*\]\()(?:\./)?(?:frames|images)/([^)]+)\)')
-EXTENSIONS = {"markdown":"md","obsidian":"md","docx":"docx","html":"html","json":"json","txt":"txt","png":"png","pdf":"pdf","enex":"enex"}
+EXTENSIONS = {"markdown":"md","obsidian":"md","docx":"docx","docx-gongwen":"docx","html":"html","json":"json","txt":"txt","png":"png","pdf":"pdf","enex":"enex"}
 
 def assets_directory(note_path):
     note_path = Path(note_path)
@@ -114,7 +114,10 @@ def save_note_export(title,content,task_dir,destination,note_format,created_file
                     with path.open("rb") as source:
                         shutil.copyfileobj(source, output)
             content=IMAGE.sub(lambda match:match[1]+assets.name+"/"+images[match[2]].name+")" if match[2] in images else match[0],content)
-        if note_format=="docx":
+        if note_format=="docx-gongwen":
+            from .docx_export import markdown_to_docx
+            data=markdown_to_docx(content,task_dir,title,"gongwen")
+        elif note_format=="docx":
             from .word_export import build_word_document
             data=build_word_document(content,task_dir)
         elif note_format=="pdf":

@@ -141,7 +141,7 @@ async def prepare(task_id, request, title, info, segments, video_path=None, sour
 
     m = app()
     task = m.tasks[task_id]
-    settings = request.model_dump(exclude={"llm_config", "bilibili_cookie", "douyin_cookie"})
+    settings = request.model_dump(exclude={"llm_config", "bilibili_cookie", "douyin_cookie", "online_asr"})
     media_ref = str(video_path) if video_path else (task.get("uploaded_filename") or "")
     audio = Path(media_ref).suffix.lower() in {".mp3", ".m4a", ".wav", ".flac", ".aac", ".ogg", ".opus", ".wma"}
     wants_images = request.output != 'transcript' and not audio and (request.timed_screenshots or (request.screenshot_density or ("medium" if request.include_screenshots else "none")) != "none")

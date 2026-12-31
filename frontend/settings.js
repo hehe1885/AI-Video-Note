@@ -524,7 +524,7 @@ function applyPreferencesToForm() {
         prefs.global.output_mode = 'note';
         prefs.global.note_format = 'obsidian';
     }
-    byId('formatSelect').value = ['markdown', 'obsidian', 'docx', 'html', 'json', 'txt', 'png', 'pdf', 'enex'].includes(prefs.global.note_format)
+    byId('formatSelect').value = ['markdown', 'obsidian', 'docx', 'docx-gongwen', 'html', 'json', 'txt', 'png', 'pdf', 'enex'].includes(prefs.global.note_format)
         ? prefs.global.note_format : 'markdown';
     if (prefs.global.summary_style === 'detailed') {
         prefs.global.summary_style = 'faithful'; prefs.global.ai_commentary = true;

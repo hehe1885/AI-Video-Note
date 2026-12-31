@@ -2708,6 +2708,26 @@ def test_transcribe_endpoint_needs_no_llm_config(
 
 
 @pytest.mark.asyncio
+async def test_imported_subtitles_run_without_media_processing(tmp_path, monkeypatch):
+    from io import BytesIO
+    from starlette.datastructures import UploadFile
+    monkeypatch.setattr(main, "WORKSPACE_DIR", tmp_path)
+    monkeypatch.setattr(main, "tasks", {})
+    upload = UploadFile(filename="lesson.srt", file=BytesIO(
+        b"1\n00:00:01,000 --> 00:00:02,500\nHello world\n"))
+    result = await main.upload_video(upload, None, False)
+    task_id = result["task_id"]
+    task = main.tasks[task_id]
+    task["output"] = "transcript"
+    request = main.SummarizeRequest(output="transcript", transcript_review_mode="none", llm_config={})
+    await main.process_video_task(task_id, request)
+    assert task["status"] == "completed", task.get("error")
+    transcript = main.load_transcript_result(main.task_directory(task_id))
+    assert [(item.start, item.end, item.text) for item in transcript["segments"]] == [(1, 2.5, "Hello world")]
+    assert task["result"]["title"] == "lesson"
+
+
+@pytest.mark.asyncio
 async def test_transcript_only_task_checks_ai_without_generating_notes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

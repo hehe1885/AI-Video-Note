@@ -398,7 +398,7 @@ async def review_transcript_output(runtime, task_id, request, segments, title, r
     if request.generation_mode == 'agent':
         from . import agent_queue, agent_auto
         if request.agent_execution == 'auto':
-            agent_queue.write_job(task_id, {'settings': request.model_dump(exclude={'llm_config', 'bilibili_cookie', 'douyin_cookie'}), 'title': title, 'info': {}, 'screenshots': []})
+            agent_queue.write_job(task_id, {'settings': request.model_dump(exclude={'llm_config', 'bilibili_cookie', 'douyin_cookie', 'online_asr'}), 'title': title, 'info': {}, 'screenshots': []})
             async with agent_auto.worker_lock:
                 return await agent_auto.review_agent_transcript(task_id, [s.to_dict() for s in segments], title, request.model_dump())
         task['_transcript_checked_event'] = asyncio.Event()

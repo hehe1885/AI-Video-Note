@@ -128,9 +128,13 @@ async def download_summary_markdown(app_services, task_id: str, format: Literal[
         return app_services.Response(content=content, media_type=media_type,
             headers={"Content-Disposition": f"attachment; filename*=UTF-8''{app_services.quote(safe_name + '.' + format)}"})
 
-    if format == "docx":
-        from .word_export import build_word_document
-        content = await render_export(build_word_document, note_text, task_dir)
+    if format in {"docx", "docx-gongwen"}:
+        if format == "docx-gongwen":
+            from .docx_export import markdown_to_docx
+            content = await render_export(markdown_to_docx, note_text, task_dir, safe_name, "gongwen")
+        else:
+            from .word_export import build_word_document
+            content = await render_export(build_word_document, note_text, task_dir)
         return app_services.Response(
             content=content,
             media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",

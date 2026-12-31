@@ -88,7 +88,9 @@ def test_all_rich_exports_embed_formulas_and_leave_task_unchanged(tmp_path, cont
             assert len(body.findall('.//en-media')) >= 7
         elif format == 'docx':
             with ZipFile(BytesIO(data)) as document:
-                assert len([name for name in document.namelist() if name.startswith('word/media/')]) >= 7
+                xml = etree.fromstring(document.read('word/document.xml'))
+                equations = xml.findall('.//{http://schemas.openxmlformats.org/officeDocument/2006/math}oMath')
+                assert len(equations) >= 6
                 assert b'literal_code' in document.read('word/document.xml')
         elif format == 'html':
             assert data.count(b'data:image/png;base64,') >= 7
@@ -123,7 +125,7 @@ def test_html_download_embeds_formulas(tmp_path, monkeypatch, content):
     assert '.html' in response.headers['content-disposition']
 
 
-@pytest.mark.parametrize('format', ['pdf', 'docx', 'enex', 'html'])
+@pytest.mark.parametrize('format', ['pdf', 'enex', 'html'])
 def test_render_errors_reach_download_ui(tmp_path, monkeypatch, format):
     from backend import math_render
     def unavailable(_):

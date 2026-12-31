@@ -1805,6 +1805,8 @@ html.theme-changing .theme-control::before {
 }
 .config-body > .field { margin-top: 0; }
 .config-body > .field ~ .field { margin-top: 14px; }
+#onlineAsrFields, #localAsrFields { margin-top: var(--field-spacing); }
+#onlineAsrFields .sidebar-note { display: block; margin-top: 8px; }
 @supports not ((interpolate-size: allow-keywords) and selector(details::details-content)) {
     .sidebar details[open] > :not(summary) { animation: motion-fade-in 200ms ease; }
 }

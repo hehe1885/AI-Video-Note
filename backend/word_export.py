@@ -2,11 +2,12 @@
 from io import BytesIO
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
+from uuid import uuid4
 
 from docx import Document
 from docx.shared import Inches, Pt, RGBColor
 from docx.oxml.ns import qn
-from docx.oxml import OxmlElement
+from docx.oxml import OxmlElement, parse_xml
 from docx.text.paragraph import Paragraph
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from markdown_it import MarkdownIt
@@ -15,8 +16,21 @@ from .note_layout import is_body_paragraph, is_caption_paragraph
 
 
 def build_word_document(markdown: str, task_dir: Path) -> bytes:
-    from .math_render import prepare_math, formula_image
-    markdown = prepare_math(markdown)
+    from .docx_export import _latex_to_omml
+    from .math_render import math_segments, formula_image
+
+    formulas = {}
+    fragments = []
+    offset = 0
+    marker = uuid4().hex
+    for match, latex, display in math_segments(markdown):
+        name = f"word-equation-{marker}-{len(formulas)}"
+        fragments.append(markdown[offset:match.start()])
+        fragments.append(f"![equation]({name})")
+        formulas[name] = (latex, display, match.group())
+        offset = match.end()
+    fragments.append(markdown[offset:])
+    markdown = "".join(fragments)
     document = Document()
     # Word themes can override explicit East Asian fonts through *Theme attributes.
     from lxml import etree
@@ -99,7 +113,20 @@ def build_word_document(markdown: str, task_dir: Path) -> bytes:
             elif token.type in ('em_open', 'em_close'):
                 italic = token.type == 'em_open'
             elif token.type == 'image':
-                formula = formula_image(token.attrGet('src') or '')
+                source_url = token.attrGet('src') or ''
+                if source_url in formulas:
+                    latex, display, original = formulas[source_url]
+                    destination = text_target()
+                    omml = _latex_to_omml(latex)
+                    if omml:
+                        destination._p.append(parse_xml(omml))
+                        if display:
+                            destination.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                            destination.paragraph_format.first_line_indent = Pt(0)
+                    else:
+                        destination.add_run(original)
+                    continue
+                formula = formula_image(source_url)
                 if formula:
                     from PIL import Image
                     with Image.open(BytesIO(formula)) as image:

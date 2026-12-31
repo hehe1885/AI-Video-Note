@@ -78,6 +78,8 @@ def apply_timeline(markdown, mode):
 
 
 def note_format_prompt(format_name, note_language="zh-CN"):
+    if format_name == "docx-gongwen":
+        format_name = "docx"
     if note_language == "en":
         from . import prompt_language
         return prompt_language.format_prompt(format_name)

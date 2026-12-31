@@ -24,10 +24,12 @@ Bring media import, transcript preparation, illustrated AI notes and document or
 - **Local files:** import video or audio to generate notes, or choose **Transcribe only** to keep a transcript without generating notes.
 - **Material reuse:** reuse existing subtitles and cached audio or video when available to reduce repeated downloads and processing. Platform availability depends on network access, sign-in requirements and platform rules.
 
-### Subtitles, local speech recognition and review
+### Subtitles, speech recognition and review
 
 - Prefer reliable original-language subtitles, with local speech recognition when subtitles are unavailable. Supports multilingual Whisper models and Chinese Paraformer models.
 - Let Whisper detect the transcription language automatically, or set it to Chinese or English.
+- At the top of Recognition settings, choose local transcription, an OpenAI-compatible endpoint, Alibaba Cloud DashScope or Tencent Cloud ASR. Selecting a cloud service hides local model and GPU controls. Audio that needs transcription is sent to the selected service.
+- Import an **SRT or VTT subtitle file** to generate notes with the original timestamps.
 - Download or manually import models and choose their storage location. Run on CPU or use a compatible GPU, with CPU fallback when acceleration is unavailable.
 - Use AI transcript review to apply high-confidence corrections automatically and confirm uncertain passages. After generation, open **Compare and replay** to compare notes with source text and timestamps.
 - Export **SRT subtitles** separately, preserving the original timing for editing and caption workflows.
@@ -69,6 +71,8 @@ Bring media import, transcript preparation, illustrated AI notes and document or
 | Reading, printing and web sharing | PDF, HTML, PNG as a long image or 3:4 pages |
 | Knowledge-base organization | Obsidian vaults, Evernote (ENEX) |
 | Further processing and subtitles | JSON, SRT subtitles |
+
+Word export offers standard notes and a Chinese official document style, with editable Word equations for inline and display math.
 
 Choose where to save notes. For Obsidian, configure note folders, attachment locations, tags and callouts, or follow the vault settings for attachment locations and image link syntax and paths. Open the output file or its folder, or copy its path directly after generation.
 
@@ -133,6 +137,8 @@ YouTube downloads need Node.js 20 or newer. Formula images in some exports requi
 Local speech recognition and the model used to write notes are separate settings. The former transcribes audio; the latter reviews and writes content. Select your models, CPU/GPU backend and AI service in the app.
 
 The API workflow uses your own API key and may incur provider charges. An Agent workflow processes materials through the connected client. It does not require a note-generation API key in this app, but that client must have a working model configured.
+
+Under **YouTube credentials**, sign in through a separate browser window or import a YouTube `cookies.txt` file. The app uses saved credentials automatically for YouTube tasks.
 
 When a platform requires Bilibili or Douyin sign-in, use your own account. Do not upload cookies, API keys or exported personal settings to a public repository.
 

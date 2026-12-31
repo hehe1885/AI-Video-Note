@@ -7,6 +7,21 @@ from .task_exports import archive_outputs
 
 
 async def _run_task_transcription(runtime, task, media_path, request, title: str, page_prefix: str = ""):
+    config = getattr(request, "online_asr", None)
+    if config is not None:
+        import tempfile
+        from pathlib import Path
+        from . import online_asr
+        provider = online_asr.PROVIDERS[config.provider]
+        model = config.model.strip() or provider.default_model
+        runtime.set_progress(task, 4, "语音转写", 38, f"{page_prefix}正在使用{provider.label}转写")
+        with tempfile.TemporaryDirectory(prefix="ai-video-note-asr-") as work_dir:
+            return await online_asr.transcribe(
+                Path(media_path), provider=config.provider, base_url=config.base_url,
+                model=model, api_key=config.api_key.get_secret_value(), work_dir=Path(work_dir),
+                cancel_event=task.get("_cancel_event"),
+                progress_callback=runtime.transcribe_progress_reporter(task, model, page_prefix),
+            )
     loading_message = (
         f"正在转写{page_prefix.strip()}（{request.whisper_model} 模型）"
         if page_prefix
@@ -155,15 +170,29 @@ async def _process_video_task(runtime, task_id: str, request) -> None:
             if source_kind == runtime.VideoSource.BILIBILI
             else None
         )
+        if source_kind == runtime.VideoSource.YOUTUBE:
+            cookie = runtime.config_store.load_youtube_credentials()
         # Playback uses the same per-request credentials; secrets remain memory-only.
         task['_review_audio_options'] = {
             'cookie': cookie, 'whisper_model': request.whisper_model, 'whisper_language': request.whisper_language,
         }
-        transcript_result = runtime.load_transcript_result(resume_dir) if resume_dir else None
-        if transcript_result and runtime.read_task_manifest(resume_task_id).get("whisper_language", "auto") != request.whisper_language:
+        subtitle_import = task.get("subtitle_import") or runtime.Path(task.get("uploaded_filename") or "").suffix.lower() in {".srt", ".vtt"}
+        transcript_dir = runtime.task_directory(task_id) if subtitle_import else resume_dir
+        if subtitle_import and not (transcript_dir / "transcript.json").is_file() and uploaded_path:
+            from .transcript import parse_subtitle_file
+            segments = parse_subtitle_file(runtime.Path(uploaded_path))
+            if not segments:
+                raise ValueError("字幕文件没有可读取的带时间轴文本")
+            await runtime.write_transcript_files(task_id, segments, {"language": "unknown", "source": "subtitle_import"})
+        transcript_result = runtime.load_transcript_result(transcript_dir) if transcript_dir else None
+        if transcript_result and resume_task_id and not subtitle_import and (
+            runtime.read_task_manifest(resume_task_id).get("whisper_language", "auto") != request.whisper_language
+            or runtime.read_task_manifest(resume_task_id).get("asr_provider", "local")
+            != (request.online_asr.provider if getattr(request, "online_asr", None) else "local")
+        ):
             transcript_result = None
             resume_dir = None  # Do not reuse a review of the previous transcript.
-            task["logs"].append("Whisper 转写语种已变更，本次重新获取字幕或转写。")
+            task["logs"].append("转写设置已变更，本次重新获取字幕或转写。")
         if (transcript_result and source_kind == runtime.VideoSource.BILIBILI
                 and transcript_result.get('source') in {'bilibili_ai_subtitle', 'bilibili_multi_page', 'platform_subtitle', 'platform_auto_caption'}
                 and transcript_result.get('subtitle_policy') != 'source-only-v1'):
@@ -173,7 +202,7 @@ async def _process_video_task(runtime, task_id: str, request) -> None:
 
         if transcript_result:
             runtime.set_progress(task, 1, "恢复任务信息", 8, "正在读取已有任务信息")
-            info = runtime.load_reused_video_info(resume_dir, transcript_result, source_url)
+            info = runtime.load_reused_video_info(transcript_dir, transcript_result, source_url)
         else:
             media_input = uploaded_path or source_url or ""
             runtime.set_progress(task, 1, "读取视频信息", 8, "正在读取视频信息")
@@ -197,7 +226,7 @@ async def _process_video_task(runtime, task_id: str, request) -> None:
         if transcript_result:
             runtime.set_progress(task, 4, "复用转录", 48, "已读取已有转录，跳过字幕、音频和 Whisper")
             task["logs"].append(
-                f"复用任务 {resume_task_id} 的 {len(transcript_result['segments'])} 个转录分段"
+                f"已读取 {len(transcript_result['segments'])} 个转录分段"
             )
         elif not request.prefer_subtitles and source_kind == runtime.VideoSource.BILIBILI:
             runtime.set_progress(task, 2, "读取分 P 信息", 16, "正在确定本次语音转写范围")
@@ -371,9 +400,8 @@ async def _process_video_task(runtime, task_id: str, request) -> None:
                     "language": whisper_result["language"],
                     "asr_recovery": whisper_result.get("asr_recovery", []),
                     "source": (
-                        "paraformer"
-                        if request.whisper_model == "paraformer-zh"
-                        else whisper_result.get("engine", "faster_whisper")
+                        f"online_{request.online_asr.provider}" if getattr(request, "online_asr", None)
+                        else whisper_result.get("engine", "paraformer" if request.whisper_model == "paraformer-zh" else "faster_whisper")
                     ),
                 }
                 if not info.get("duration"):

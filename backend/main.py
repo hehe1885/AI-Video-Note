@@ -29,6 +29,8 @@ import aiofiles
 import uvicorn
 from dotenv import load_dotenv
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from .note_review import find_media, replay_link
@@ -67,6 +69,7 @@ from .cache_index import remove_file_entries
 from .note_options import note_language_prompt, apply_source_link, note_option_prompt, apply_timeline, obsidian_feature_prompt
 from .runtime_revision import CODE_REVISION
 from .config_store import BiliCredentialsUnavailable, LLM_KEYS_FILE, ConfigStore
+from .youtube_login import YouTubeLoginManager
 from .llm_summarizer import (
     LONG_TRANSCRIPT_CHARACTERS,
     LLMSummarizer,
@@ -171,6 +174,15 @@ NOTE_IMAGE_REF_RE = re.compile(
 
 app = FastAPI(title="AI Video Note API", version="1.3.0")
 detailed_logs.startup(WORKSPACE_DIR, app.version)
+
+@app.exception_handler(RequestValidationError)
+async def validation_error_without_credentials(request: Request, exc: RequestValidationError):
+    body = exc.body
+    if request.url.path == "/api/youtube-credentials" or (isinstance(body, dict) and "online_asr" in body):
+        return JSONResponse(status_code=422, content={"detail": [
+            {key: error[key] for key in ("loc", "msg", "type")} for error in exc.errors()
+        ]})
+    return await request_validation_exception_handler(request, exc)
 
 
 def is_loopback_client(host: str | None) -> bool:
@@ -574,6 +586,57 @@ def transcribe_progress_reporter(
 bili_login_manager = BiliLoginManager(WORKSPACE_DIR)
 douyin_login_manager = DouyinLoginManager(WORKSPACE_DIR)
 config_store = ConfigStore(WORKSPACE_DIR)
+
+
+def _save_youtube_browser_credentials(cookies: str):
+    return config_store.save_youtube_credentials(cookies, source="browser")
+
+
+youtube_login = YouTubeLoginManager(WORKSPACE_DIR, save_cookies=_save_youtube_browser_credentials)
+youtube_login_lock = asyncio.Lock()
+
+
+class YouTubeCookieInput(BaseModel):
+    cookies_txt: str = Field(min_length=1, max_length=256_000)
+
+
+@app.get("/api/youtube-credentials")
+async def get_youtube_credentials():
+    return config_store.youtube_credentials_status()
+
+
+@app.post("/api/youtube-credentials")
+async def save_youtube_credentials(payload: YouTubeCookieInput):
+    try:
+        return config_store.save_youtube_credentials(payload.cookies_txt)
+    except (ValueError, secret_box.SecretBoxError) as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@app.delete("/api/youtube-credentials")
+async def clear_youtube_credentials():
+    async with youtube_login_lock:
+        await youtube_login.cancel()
+        config_store.clear_youtube_credentials()
+    return {"saved": False}
+
+
+@app.post("/api/youtube-login/start")
+async def start_youtube_login():
+    async with youtube_login_lock:
+        return await youtube_login.start()
+
+
+@app.get("/api/youtube-login/status")
+async def get_youtube_login_status():
+    async with youtube_login_lock:
+        return await youtube_login.status()
+
+
+@app.post("/api/youtube-login/cancel")
+async def cancel_youtube_login():
+    async with youtube_login_lock:
+        return await youtube_login.cancel()
 tasks: dict[str, dict[str, Any]] = {}
 running_jobs: dict[str, asyncio.Task[None]] = {}
 _storage_cleaning = False
@@ -653,7 +716,33 @@ class ObsidianExportPayload(ObsidianVaultSelection):
     overwrite: bool = False
 
 
+class OnlineASRConfig(BaseModel):
+    provider: Literal["openai", "dashscope", "tencent"]
+    api_key: SecretStr
+    base_url: str = ""
+    model: str = ""
+
+    @field_validator("api_key")
+    @classmethod
+    def require_key(cls, key: SecretStr) -> SecretStr:
+        if not key.get_secret_value().strip():
+            raise ValueError("请输入在线语音识别凭据")
+        return key
+
+    @field_validator("base_url")
+    @classmethod
+    def validate_base_url(cls, value: str) -> str:
+        from urllib.parse import urlsplit
+        value = value.strip()
+        if value:
+            parsed = urlsplit(value if "://" in value else f"https://{value}")
+            if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
+                raise ValueError("请输入有效的在线语音识别接口地址")
+        return value
+
+
 class SummarizeRequest(AgentModelSettings):
+    online_asr: OnlineASRConfig | None = None
     # Source media reuse and prose reuse are separate decisions.
     generation_action: Literal["continue", "regenerate"] = "regenerate"
     video_url: str = ""
@@ -677,7 +766,7 @@ class SummarizeRequest(AgentModelSettings):
     def migrate_retired_style(cls, value):
         return 'faithful' if value == 'science' else value
 
-    note_format: Literal["markdown", "obsidian", "docx", "html", "json", "txt", "png", "pdf", "enex"] = "markdown"
+    note_format: Literal["markdown", "obsidian", "docx", "docx-gongwen", "html", "json", "txt", "png", "pdf", "enex"] = "markdown"
     obsidian_tags: bool = False
     obsidian_callouts: bool = False
     obsidian_properties: bool = True
@@ -711,6 +800,7 @@ class SummarizeRequest(AgentModelSettings):
 
 
 class TranscribeRequest(AgentModelSettings):
+    online_asr: OnlineASRConfig | None = None
     """Transcription plus optional AI proofreading, using the selected API or Agent."""
     llm_config: LLMConfig = Field(default_factory=LLMConfig)
     transcript_review_mode: Literal["none", "note", "transcript", "both"] = "both"
@@ -1037,6 +1127,7 @@ def write_task_manifest(
         "output": request.output,
         "transcript_review_mode": request.transcript_review_mode,
         "whisper_language": request.whisper_language,
+        "asr_provider": request.online_asr.provider if request.online_asr else "local",
         # 纯转录任务也进入网页历史，可以查看与下载字幕稿。
         "origin": origin,
         "summary_style": request.summary_style,
@@ -1101,9 +1192,9 @@ async def submit_video_task(
             await asyncio.to_thread(obsidian_export.resolve_export, **request.obsidian.model_dump(exclude={"overwrite"}))
         except (OSError, ValueError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-    if request.whisper_model not in ASR_MODELS:
+    if not request.online_asr and request.whisper_model not in ASR_MODELS:
         raise HTTPException(status_code=422, detail="不支持的转写模型")
-    if request.use_gpu and request.gpu_backend not in {"auto", "cuda"} and request.whisper_model not in whisper_vulkan.MODELS:
+    if not request.online_asr and request.use_gpu and request.gpu_backend not in {"auto", "cuda"} and request.whisper_model not in whisper_vulkan.MODELS:
         raise HTTPException(status_code=422, detail="AMD/Intel 加速请选择 Whisper 多语言或英语模型；中文专用模型可关闭加速运行")
     uploaded_task = None
     if request.upload_task_id:
@@ -1196,6 +1287,7 @@ async def submit_video_task(
         tasks[task_id] = new_task(task_id=task_id)
         tasks[task_id]["uploaded_file_path"] = uploaded_task.get("uploaded_file_path")
         tasks[task_id]["uploaded_filename"] = uploaded_task.get("uploaded_filename")
+        tasks[task_id]["subtitle_import"] = Path(uploaded_task.get("uploaded_filename") or "").suffix.lower() in {".srt", ".vtt"}
     else:
         if request.video_url:
             try:
@@ -2128,7 +2220,7 @@ async def upload_video(
         raise HTTPException(409, "缓存清理中，请稍后再上传")
     filename = Path(file.filename or "upload.bin").name
     suffix = Path(filename).suffix.lower()
-    if suffix not in ALLOWED_MEDIA_SUFFIXES:
+    if suffix not in ALLOWED_MEDIA_SUFFIXES and suffix not in {".srt", ".vtt"}:
         raise HTTPException(status_code=415, detail="不支持的媒体文件类型")
 
     task_id = str(uuid.uuid4())
@@ -2144,10 +2236,21 @@ async def upload_video(
             async with aiofiles.open(file_path, "wb") as destination:
                 while chunk := await file.read(1024 * 1024):
                     written += len(chunk)
+                    if suffix in {".srt", ".vtt"} and written > 10 * 1024 * 1024:
+                        raise HTTPException(413, "字幕文件不能超过 10 MB")
                     await destination.write(chunk)
         finally:
             await file.close()
 
+        if suffix in {".srt", ".vtt"}:
+            from .transcript import parse_subtitle_file
+            try:
+                segments = parse_subtitle_file(file_path)
+            except (OSError, ValueError):
+                segments = []
+            if not segments:
+                raise HTTPException(415, "字幕文件没有可读取的带时间轴文本")
+            await write_transcript_files(task_id, segments, {"language": "unknown", "source": "subtitle_import"})
         log_lines: list[str] = [f"文件已上传：{filename}"]
         # 大视频且不需要截图时：提取音频、删除原视频，减少工作目录体积
         if (
@@ -2183,6 +2286,8 @@ async def upload_video(
             uploaded_filename=filename,
             logs=log_lines,
         )
+        if suffix in {".srt", ".vtt"}:
+            tasks[task_id]["subtitle_import"] = True
         write_upload_manifest(task_id, filename)
         persist_task_runtime(task_id)
     except BaseException:
@@ -2197,7 +2302,7 @@ async def get_image(task_id: str, filename: str) -> FileResponse:
     return await handler(sys.modules[__name__], task_id, filename)
 
 
-async def download_summary_markdown(task_id: str, format: Literal["markdown", "docx", "pdf", "enex", "html"] = "markdown") -> Response:
+async def download_summary_markdown(task_id: str, format: Literal["markdown", "docx", "docx-gongwen", "pdf", "enex", "html"] = "markdown") -> Response:
     from .exports_service import download_summary_markdown as handler
     return await handler(sys.modules[__name__], task_id, format)
 

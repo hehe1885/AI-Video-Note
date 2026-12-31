@@ -372,6 +372,11 @@ async function copyTextToClipboard(text, successLabel) {
 }
 
 function bindEvents() {
+    if (byId('youtubeLoginBtn')) bindYouTubeCredentials();
+    if (byId('onlineAsrProvider')) {
+        updateOnlineASRFields();
+        bindListener('onlineAsrProvider', 'change', () => updateOnlineASRFields(true));
+    }
     bindListener('exportAgentPromptBtn', 'click', () => {
         if (!isAgentMode()) return;
         refreshAgentPromptPreview();
@@ -1170,7 +1175,9 @@ async function openRecentTask(taskId) {
                 byId('sourceType').value = 'url';
                 byId('videoUrl').value = task.source_url;
             } else if (task.uploaded_filename) {
-                byId('sourceType').value = /\.(mp3|m4a|wav|flac|aac|ogg|opus|wma)$/i.test(task.uploaded_filename || '') ? 'audio' : 'local';
+                const filename = task.uploaded_filename || '';
+                byId('sourceType').value = /\.(srt|vtt)$/i.test(filename) ? 'subtitle'
+                    : /\.(mp3|m4a|wav|flac|aac|ogg|opus|wma)$/i.test(filename) ? 'audio' : 'local';
             }
             toggleSourceType();
             toggleScreenshotSettings();
@@ -1242,10 +1249,12 @@ function showStoppedTask(task) {
     }
 }
 
-function isLocalSource() { return ['local', 'audio'].includes(byId('sourceType').value); }
+function isLocalSource() { return ['local', 'audio', 'subtitle'].includes(byId('sourceType').value); }
 
 function toggleSourceType() {
-    byId('localFile').accept = byId('sourceType').value === 'audio' ? 'audio/*,.mp3,.m4a,.wav,.flac,.aac,.ogg,.opus,.wma' : 'video/*,audio/*';
+    const sourceType = byId('sourceType').value;
+    byId('localFile').accept = sourceType === 'subtitle' ? '.srt,.vtt' :
+        sourceType === 'audio' ? 'audio/*,.mp3,.m4a,.wav,.flac,.aac,.ogg,.opus,.wma' : 'video/*,audio/*';
     const isLocal = isLocalSource();
     byId('urlField').hidden = isLocal;
     byId('fileField').hidden = !isLocal;
@@ -1466,7 +1475,7 @@ function hasBiliCredentials() {
 // 1) 明显走平台字幕、用不到 Whisper 的提交不弹；
 // 2) 已确认过一次下载的模型长期不再弹（localStorage 记忆；下拉框仍保留“未缓存”提示）。
 function taskWillLikelyUseSubtitles(request) {
-    if (!request || ['local', 'audio'].includes(request.sourceType)) return false;
+    if (!request || ['local', 'audio', 'subtitle'].includes(request.sourceType)) return false;
     if (isBilibiliUrl(request.videoUrl) && hasBiliCredentials()) return true;
     if (isDouyinUrl(request.videoUrl) && douyinCookies) return true;
     return false;
@@ -1943,22 +1952,22 @@ function updateFileInfo() {
     const file = byId('localFile').files[0];
     byId('fileInfo').textContent = file
         ? `${file.name} · ${formatBytes(file.size)}`
-        : historyName || '支持常见视频格式及 MP3、WAV、M4A、FLAC 等音频；不限制文件大小'
+        : historyName || (byId('sourceType').value === 'subtitle' ? '支持 SRT、VTT 字幕文件，最大 10 MB' : '支持常见视频格式及 MP3、WAV、M4A、FLAC 等音频；不限制文件大小')
 }
 
 function timedScreenshotEnabled() { return byId('timedScreenshots').checked; }
-function screenshotsEnabled() { if (byId('sourceType').value === 'audio') return false; return timedScreenshotEnabled() || selectedScreenshotDensity() !== 'none'; }
+function screenshotsEnabled() { if (['audio', 'subtitle'].includes(byId('sourceType').value)) return false; return timedScreenshotEnabled() || selectedScreenshotDensity() !== 'none'; }
 
 function updateVisionCheckbox() {
-    const blocked = isTranscriptMode() || byId('sourceType').value === 'audio' || timedScreenshotEnabled() || selectedScreenshotDensity() === 'none';
+    const blocked = isTranscriptMode() || ['audio', 'subtitle'].includes(byId('sourceType').value) || timedScreenshotEnabled() || selectedScreenshotDensity() === 'none';
     const queueFull = (typeof atConcurrentTaskLimit === 'function' ? atConcurrentTaskLimit() : isTaskActive) || isSubmitting;
-    byId('visionScreenshotSettings').hidden = byId('sourceType').value === 'audio';
+    byId('visionScreenshotSettings').hidden = ['audio', 'subtitle'].includes(byId('sourceType').value);
     byId('visionCapabilityHint').dataset.state = visionCapability;
     byId('retryVisionCheckBtn').hidden = isAgentMode();
     byId('retryVisionCheckBtn').disabled = queueFull || blocked || isAgentMode();
     byId('visionScreenshots').disabled = queueFull || blocked || (!isAgentMode() && visionCapability !== 'supported');
     byId('visionScreenshots').checked = !blocked && (isAgentMode() || visionCapability === 'supported') && visionPreference;
-    if (byId('autoCropScreenshotSettings')) byId('autoCropScreenshotSettings').hidden = byId('sourceType').value === 'audio';
+    if (byId('autoCropScreenshotSettings')) byId('autoCropScreenshotSettings').hidden = ['audio', 'subtitle'].includes(byId('sourceType').value);
     if (byId('autoCropScreenshots')) {
         byId('autoCropScreenshots').disabled = queueFull || !byId('visionScreenshots').checked || byId('visionScreenshots').disabled;
         byId('autoCropScreenshots').checked = !blocked && byId('visionScreenshots').checked && cropPreference;
@@ -1974,7 +1983,7 @@ function scheduleVisionCheck() {
         return;
     }
     updateVisionCheckbox();
-    if (isTranscriptMode() || byId('sourceType').value === 'audio' || timedScreenshotEnabled() || selectedScreenshotDensity() === 'none') {
+    if (isTranscriptMode() || ['audio', 'subtitle'].includes(byId('sourceType').value) || timedScreenshotEnabled() || selectedScreenshotDensity() === 'none') {
         if (visionCheckTimer !== null) window.clearTimeout(visionCheckTimer);
         visionCheckTimer = null;
         lastVisionIdentity = '';
@@ -2022,7 +2031,7 @@ function scheduleVisionCheck() {
 }
 
 function toggleScreenshotSettings() {
-    const noPictures = byId('sourceType').value === 'audio';
+    const noPictures = ['audio', 'subtitle'].includes(byId('sourceType').value);
     byId('screenshotDensityField').hidden = noPictures;
     byId('timedScreenshotSettings').hidden = noPictures;
     scheduleVisionCheck();
@@ -2372,7 +2381,7 @@ function findDuplicateRunningTask(request, resumeTaskId, restartSourceId) {
     const isActiveSlot = status => (typeof isRunningSlotStatus === 'function'
         ? isRunningSlotStatus(status)
         : ['pending', 'queued', 'processing', 'cancelling'].includes(status));
-    if (['local', 'audio'].includes(request.sourceType)) {
+    if (['local', 'audio', 'subtitle'].includes(request.sourceType)) {
         const filename = request.file?.name || '';
         const size = request.file?.size;
         if (!filename) return null;
@@ -2432,7 +2441,7 @@ async function startSummary(options = {}) {
     const selectedMode = selectedProcessingMode();
     const forceRestart = Boolean(options.forceRestart || (!resumeTaskId && selectedMode === 'restart'));
     const restartSourceId = forceRestart && canReuseCurrentTask && sourceTaskId === currentTaskId
-        && ['local', 'audio'].includes(byId('sourceType').value)
+        && ['local', 'audio', 'subtitle'].includes(byId('sourceType').value)
         && !byId('localFile').files[0] ? currentTaskId : null;
     const request = validateAndBuildRequestBase(resumeTaskId || restartSourceId);
     if (!request) return;
@@ -2475,7 +2484,7 @@ async function startSummary(options = {}) {
     // B 站链接且未填写凭据时，询问是否先补充（AI 字幕需要登录态）
     if (
         !biliPromptDismissed
-        && !['local', 'audio'].includes(request.sourceType)
+        && !['local', 'audio', 'subtitle'].includes(request.sourceType)
         && isBilibiliUrl(request.videoUrl)
         && !hasBiliCredentials()
     ) {
@@ -2492,7 +2501,7 @@ async function startSummary(options = {}) {
     const submissionTaskId = currentTaskId;
     const submissionView = taskViewSequence;
     const ownsSubmissionView = () => submissionTaskId === currentTaskId && submissionView === taskViewSequence;
-    setSubmitting(true, ['local', 'audio'].includes(request.sourceType) ? '正在上传' : '正在提交');
+    setSubmitting(true, ['local', 'audio', 'subtitle'].includes(request.sourceType) ? '正在上传' : '正在提交');
 
     try {
         const videoUrl = request.videoUrl;
@@ -2503,7 +2512,7 @@ async function startSummary(options = {}) {
         config.generation_action = options.generationAction === 'continue' ? 'continue' : 'regenerate';
         if (restartSourceId) config.source_task_id = restartSourceId;
 
-        if (['local', 'audio'].includes(request.sourceType) && !resumeTaskId && !restartSourceId) {
+        if (['local', 'audio', 'subtitle'].includes(request.sourceType) && !resumeTaskId && !restartSourceId) {
             addLog(request.sourceType === 'audio' ? '正在上传音频' : '正在上传本地视频');
             // 仅转录不会走截图阶段，上传时就不必让后端保留视频轨
             const wantScreenshots = !request.transcriptOnly && screenshotsEnabled();
@@ -2605,7 +2614,7 @@ function validateAndBuildRequestBase(resumeTaskId = null) {
         }
     }
 
-    if (!transcriptOnly && byId('sourceType').value !== 'audio' && timedScreenshotEnabled()) {
+    if (!transcriptOnly && !['audio', 'subtitle'].includes(byId('sourceType').value) && timedScreenshotEnabled()) {
         const interval = Number(byId('screenshotInterval').value);
         if (!Number.isInteger(interval) || interval < 1 || interval > 86400) return validationError('截图间隔请输入 1～86400 之间的整数秒数');
     }
@@ -2621,10 +2630,11 @@ function validateAndBuildRequestBase(resumeTaskId = null) {
         }
     }
 
-    if (['local', 'audio'].includes(sourceType)) {
+    if (['local', 'audio', 'subtitle'].includes(sourceType)) {
         const file = byId('localFile').files[0];
         if (resumeTaskId) return { sourceType, file: null, videoUrl: '', modelConfig, transcriptOnly };
         if (!file) return validationError('请选择本地视频或音频文件');
+        if (sourceType === 'subtitle' && !/\.(srt|vtt)$/i.test(file.name)) return validationError('请选择 SRT 或 VTT 字幕文件');
         if (sourceType === 'audio' && !/\.(mp3|m4a|wav|flac|aac|ogg|opus|wma)$/i.test(file.name)) return validationError('请选择 MP3、M4A、WAV、FLAC、AAC、OGG、OPUS 或 WMA 音频文件');
         return { sourceType, file, videoUrl: '', modelConfig, transcriptOnly };
     }
@@ -2664,6 +2674,115 @@ function validationError(message) {
     return null;
 }
 
+function updateOnlineASRFields(resetCredentials = false) {
+    const provider = byId('onlineAsrProvider').value;
+    byId('onlineAsrFields').hidden = !provider;
+    byId('localAsrFields').hidden = Boolean(provider);
+    byId('onlineAsrEndpoint').hidden = provider !== 'openai';
+    if (resetCredentials) {
+        byId('onlineAsrKey').value = '';
+        byId('onlineAsrModel').value = '';
+    }
+    byId('onlineAsrHint').textContent = provider === 'tencent'
+        ? '腾讯云凭据格式为 SecretId:SecretKey'
+        : '在线转写会将需要识别的音频发送给所选服务。';
+}
+
+function bindYouTubeCredentials() {
+    const start = byId('youtubeLoginBtn');
+    const cancel = byId('youtubeCancelBtn');
+    const clear = byId('youtubeClearBtn');
+    const importButton = byId('youtubeImportBtn');
+    const fileInput = byId('youtubeCookieFile');
+    const status = byId('youtubeStatus');
+    let timer;
+    let generation = 0;
+    const setBusy = (busy, signingIn = false) => {
+        start.disabled = clear.disabled = importButton.disabled = fileInput.disabled = busy;
+        cancel.hidden = !signingIn;
+    };
+    const request = async (path, options) => readResponse(
+        await fetch(`${API_BASE}/${path}`, options), 'YouTube 凭据操作失败'
+    );
+    const showSaved = saved => {
+        status.textContent = saved ? 'YouTube 凭据已保存' : '尚未保存 YouTube 凭据';
+    };
+    const finish = message => {
+        clearTimeout(timer);
+        generation += 1;
+        setBusy(false);
+        status.textContent = message;
+    };
+    const poll = async (current, result) => {
+        if (current !== generation) return;
+        if (result.saved) {
+            finish('YouTube 凭据已保存');
+        } else if (!result.ok || ['ready', 'failed', 'timeout'].includes(result.state)) {
+            finish(result.save_error || result.error || result.message || 'YouTube 凭据操作失败');
+        } else {
+            status.textContent = '请在登录窗口完成 YouTube 登录';
+            timer = setTimeout(async () => {
+                try {
+                    await poll(current, await request('youtube-login/status'));
+                } catch (error) {
+                    if (current === generation) finish(error.message);
+                }
+            }, 1800);
+        }
+    };
+    start.addEventListener('click', async () => {
+        const current = ++generation;
+        setBusy(true, true);
+        cancel.disabled = true;
+        try {
+            await poll(current, await request('youtube-login/start', {method: 'POST'}));
+        } catch (error) {
+            finish(error.message);
+        } finally {
+            cancel.disabled = false;
+        }
+    });
+    cancel.addEventListener('click', async () => {
+        finish('');
+        try {
+            await request('youtube-login/cancel', {method: 'POST'});
+            showSaved((await request('youtube-credentials')).saved);
+        } catch (error) {
+            finish(error.message);
+        }
+    });
+    clear.addEventListener('click', async () => {
+        try {
+            await request('youtube-credentials', {method: 'DELETE'});
+            showSaved(false);
+        } catch (error) {
+            finish(error.message);
+        }
+    });
+    importButton.addEventListener('click', () => fileInput.click());
+    fileInput.addEventListener('change', async () => {
+        const file = fileInput.files[0];
+        if (!file) return;
+        setBusy(true);
+        status.textContent = '正在导入 YouTube 凭据…';
+        try {
+            if (file.size > 256000) throw new Error('YouTube 凭据操作失败');
+            showSaved((await request('youtube-credentials', {
+                method: 'POST', headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({cookies_txt: await file.text()})
+            })).saved);
+        } catch (error) {
+            finish(error.message);
+        } finally {
+            fileInput.value = '';
+            setBusy(false);
+        }
+    });
+    request('youtube-credentials').then(result => {
+        if (!status.textContent) showSaved(result.saved);
+    }).catch(() => {});
+}
+
 function buildRecognitionSettings(forceRestart) {
     return {
         prefer_subtitles: true,
@@ -2678,7 +2797,7 @@ function buildRecognitionSettings(forceRestart) {
 
 function buildNoteGenerationSettings(agent) {
     const config = {};
-    const audio = byId('sourceType').value === 'audio';
+    const audio = ['audio', 'subtitle'].includes(byId('sourceType').value);
     const timed = !audio && timedScreenshotEnabled();
     const density = audio || timed ? 'none' : selectedScreenshotDensity();
     const vision = agent ? visionPreference : visionCapability === 'supported' && byId('visionScreenshots').checked;
@@ -2761,11 +2880,18 @@ function buildAgentPrompt(connection) {
             ? text('优先复用已有字幕。没有时获取平台字幕，必要时进行语音识别。')
             : text('重新获取平台字幕，没有字幕时重新识别音频。'),
         text('AI 字幕核对选“{0}”。导出的字幕保留原始时间轴。',
-            option('transcriptReviewMode', settings.transcript_review_mode)),
-        text('本地转写使用 Whisper 的 {0} 模型，转写语种选“{1}”。',
-            settings.whisper_model, option('whisperLanguage', settings.whisper_language)),
-        settings.use_gpu ? text('启用转写的显卡加速，由软件自动选择显卡。') : text('转写使用 CPU。')
+            option('transcriptReviewMode', settings.transcript_review_mode))
     ];
+    const asrProvider = byId('onlineAsrProvider')?.value;
+    if (byId('sourceType').value === 'subtitle') {
+        recognition.push(text('使用导入的字幕和原始时间轴。'));
+    } else if (asrProvider) {
+        recognition.push(text('使用 {0} 进行在线转写。', option('onlineAsrProvider', asrProvider)));
+    } else {
+        recognition.push(text('本地转写使用 Whisper 的 {0} 模型，转写语种选“{1}”。',
+            settings.whisper_model, option('whisperLanguage', settings.whisper_language)),
+        settings.use_gpu ? text('启用转写的显卡加速，由软件自动选择显卡。') : text('转写使用 CPU。'));
+    }
     const screenshots = [text('配图与视频')];
     if (settings.timed_screenshots) {
         screenshots.push(text('从视频开头每隔 {0} 秒截一张图，不使用 AI 选图、视觉核对或自动裁剪。', settings.screenshot_interval));
@@ -2833,6 +2959,15 @@ function buildSummarizeConfig(
     videoUrl, uploadTaskId, resumeTaskId = null, forceRestart = false, transcriptOnly = false
 ) {
     const config = {video_url: videoUrl, ...buildRecognitionSettings(forceRestart)};
+    const provider = byId('onlineAsrProvider')?.value;
+    if (provider && byId('sourceType').value !== 'subtitle') {
+        config.online_asr = {
+            provider,
+            api_key: byId('onlineAsrKey').value.trim(),
+            base_url: provider === 'openai' ? byId('onlineAsrUrl').value.trim() : '',
+            model: byId('onlineAsrModel').value.trim()
+        };
+    }
     // 分 P 面板可见时显式下发勾选页码（全选也下发：显式指定优先于 URL ?p=N 规则）
     if (videoUrl && biliPagesPanelVisible()) {
         const pages = checkedBiliPages();

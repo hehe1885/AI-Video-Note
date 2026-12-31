@@ -10,7 +10,7 @@
     <title>AI Video Note - 本地视频笔记</title>
     <link rel="icon" href="/favicon.ico?v=ai-video-note-1.3.0">
     <script src="theme-bootstrap.js?v=20261011-2"></script>
-    <link rel="stylesheet" href="style.css?v=20261230-2">
+    <link rel="stylesheet" href="style.css?v=20261231-3">
     <link rel="stylesheet" href="vendor/katex/katex.min.css">
     <script src="vendor/marked-18.0.9.umd.js"></script>
     <script src="vendor/dompurify-3.4.13.min.js"></script>
@@ -267,6 +267,26 @@
         <details class="config-section settings-section" aria-labelledby="recognitionTitle">
             <summary><h2 id="recognitionTitle">识别设置</h2></summary>
             <div class="config-body">
+            <label class="field"><span>转写服务</span>
+                <select id="onlineAsrProvider">
+                    <option value="">本地转写</option>
+                    <option value="openai">OpenAI 兼容接口</option>
+                    <option value="dashscope">阿里云 DashScope</option>
+                    <option value="tencent">腾讯云语音识别</option>
+                </select>
+            </label>
+            <div id="onlineAsrFields" hidden>
+                <label class="field" id="onlineAsrEndpoint"><span>接口地址（可选）</span>
+                    <input id="onlineAsrUrl" type="url" placeholder="https://api.openai.com/v1">
+                </label>
+                <label class="field"><span>在线转写模型（可选）</span>
+                    <input id="onlineAsrModel" type="text" autocomplete="off">
+                </label>
+                <label class="field"><span>转写凭据</span>
+                    <input id="onlineAsrKey" type="password" autocomplete="off">
+                </label>
+                <small id="onlineAsrHint">在线转写会将需要识别的音频发送给所选服务。</small>
+            </div>
             <label class="field" id="processingModeField">
                 <span>字幕处理方式</span>
                 <select id="processingMode" aria-describedby="processingModeHint">
@@ -285,79 +305,81 @@
                 </select>
                 <small id="transcriptReviewModeHint" class="sidebar-note">开启后在生成笔记或导出字幕前调用 AI 校对错字与疑点；关闭则直接使用识别结果。</small>
             </label>
-            <label class="field">
-                <span>语音识别模型设置</span>
-                <select id="whisperModel">
-                    <optgroup label="中文专用">
-                        <option value="belle-turbo-zh">belle-turbo-zh（中文优化）</option>
-                    </optgroup>
-                    <optgroup label="多语言">
-                        <option value="base" selected>base（体积小）</option>
-                        <option value="small">small（体积适中）</option>
-                        <option value="medium">medium（中型模型）</option>
-                        <option value="turbo">turbo（大型模型加速版）</option>
-                        <option value="large-v3">large-v3（大型模型完整版）</option>
-                    </optgroup>
-                </select>
-            </label>
-            <label class="field">
-                <span>Whisper 转写语种</span>
-                <select id="whisperLanguage">
-                    <option value="auto">自动检测</option>
-                    <option value="zh">锁定中文</option>
-                    <option value="en">锁定英语</option>
-                </select>
-                <small>仅用于本地 Whisper 转写。</small>
-            </label>
-            <div id="modelStatusNotice" hidden>
-                <small id="modelStatusHint" role="status" class="sidebar-note"></small>
-                <button id="retryModelStatusBtn" class="button ghost compact-button" type="button">重新读取</button>
-            </div>
-            <p class="field-hint sidebar-note">多语言模型支持中文、英语等语种。自动模式会检测语种并保留原文。</p>
-            <div class="model-storage-actions">
-                <button id="downloadModelBtn" class="button secondary compact-button" type="button">下载所选模型</button>
-                <button id="manualModelBtn" class="button secondary compact-button" type="button">手动导入模型</button>
-                <button id="pauseModelDownloadBtn" class="button ghost compact-button" type="button" hidden>暂停下载</button>
-                <button id="resumeModelDownloadBtn" class="button ghost compact-button" type="button" hidden>继续 / 重试下载</button>
-            </div>
-            <small id="modelDownloadProgress" class="field-hint sidebar-note" role="status"></small>
-            <details class="model-storage-panel">
-                <summary>环境检查与修复</summary>
-                <p class="field-hint sidebar-note">换电脑后可检查所需组件，缺失时一键补装。显卡驱动需要在 Windows 中安装。</p>
-                <div class="model-storage-actions">
-                    <button id="checkEnvironmentBtn" class="button ghost compact-button" type="button">检查环境</button>
-                    <button id="repairEnvironmentBtn" class="button ghost compact-button" type="button">一键修复依赖</button>
-                </div>
-                <pre id="environmentResult" class="field-hint sidebar-note" role="status" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre>
-            </details>
-            <details class="model-storage-panel">
-                <summary>模型位置与删除</summary>
-                <p class="model-path sidebar-note">当前下载位置：<span id="modelDirectoryCurrent" role="status">正在读取…</span></p>
-                <p class="model-path sidebar-note">默认位置：<span id="modelDirectoryDefault">正在读取…</span></p>
+            <div id="localAsrFields">
                 <label class="field">
-                    <span>下载文件夹（完整路径）</span>
-                    <input id="modelDirectory" type="text" placeholder="留空使用默认位置" autocomplete="off">
-                    <small class="sidebar-note">保存后立即生效，并在重启后保留。旧模型保留在原位置，不自动搬移。</small>
+                    <span>语音识别模型设置</span>
+                    <select id="whisperModel">
+                        <optgroup label="中文专用">
+                            <option value="belle-turbo-zh">belle-turbo-zh（中文优化）</option>
+                        </optgroup>
+                        <optgroup label="多语言">
+                            <option value="base" selected>base（体积小）</option>
+                            <option value="small">small（体积适中）</option>
+                            <option value="medium">medium（中型模型）</option>
+                            <option value="turbo">turbo（大型模型加速版）</option>
+                            <option value="large-v3">large-v3（大型模型完整版）</option>
+                        </optgroup>
+                    </select>
                 </label>
-                <div class="model-storage-actions">
-                    <button id="saveModelDirectoryBtn" class="button ghost compact-button" type="button">保存位置</button>
-                    <button id="resetModelDirectoryBtn" class="button ghost compact-button" type="button">恢复默认</button>
+                <label class="field">
+                    <span>Whisper 转写语种</span>
+                    <select id="whisperLanguage">
+                        <option value="auto">自动检测</option>
+                        <option value="zh">锁定中文</option>
+                        <option value="en">锁定英语</option>
+                    </select>
+                    <small>仅用于本地 Whisper 转写。</small>
+                </label>
+                <div id="modelStatusNotice" hidden>
+                    <small id="modelStatusHint" role="status" class="sidebar-note"></small>
+                    <button id="retryModelStatusBtn" class="button ghost compact-button" type="button">重新读取</button>
                 </div>
-                <p id="selectedModelPaths" class="model-path sidebar-note"></p>
-                <button id="deleteModelBtn" class="button ghost compact-button" type="button" disabled>删除所选模型</button>
-                <small class="sidebar-note">仅删除当前下载文件夹内的所选模型（包括手动导入文件和未完成下载）。其他位置的共享缓存不受影响。</small>
-            </details>
-            <label class="check-field">
-                <input type="checkbox" id="useGpu">
-                <span>启用显卡加速（语音识别）</span>
-            </label>
-            <div class="field">
-                <small id="gpuDetected" class="gpu-detected" role="status" aria-live="polite" hidden></small>
-                <small class="sidebar-note">自动选择显卡与加速方式，不可用时回退 CPU。部分模型仅支持 CPU。</small>
-                <small class="gpu-runtime-label">显卡驱动安装</small>
-                <div class="model-storage-actions gpu-runtime-actions">
-                    <button id="gpuRuntimeQuickBtn" class="button ghost compact-button" type="button">一键安装</button>
-                    <button id="gpuRuntimeManualBtn" class="button ghost compact-button" type="button">手动安装</button>
+                <p class="field-hint sidebar-note">多语言模型支持中文、英语等语种。自动模式会检测语种并保留原文。</p>
+                <div class="model-storage-actions">
+                    <button id="downloadModelBtn" class="button secondary compact-button" type="button">下载所选模型</button>
+                    <button id="manualModelBtn" class="button secondary compact-button" type="button">手动导入模型</button>
+                    <button id="pauseModelDownloadBtn" class="button ghost compact-button" type="button" hidden>暂停下载</button>
+                    <button id="resumeModelDownloadBtn" class="button ghost compact-button" type="button" hidden>继续 / 重试下载</button>
+                </div>
+                <small id="modelDownloadProgress" class="field-hint sidebar-note" role="status"></small>
+                <details class="model-storage-panel">
+                    <summary>环境检查与修复</summary>
+                    <p class="field-hint sidebar-note">换电脑后可检查所需组件，缺失时一键补装。显卡驱动需要在 Windows 中安装。</p>
+                    <div class="model-storage-actions">
+                        <button id="checkEnvironmentBtn" class="button ghost compact-button" type="button">检查环境</button>
+                        <button id="repairEnvironmentBtn" class="button ghost compact-button" type="button">一键修复依赖</button>
+                    </div>
+                    <pre id="environmentResult" class="field-hint sidebar-note" role="status" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre>
+                </details>
+                <details class="model-storage-panel">
+                    <summary>模型位置与删除</summary>
+                    <p class="model-path sidebar-note">当前下载位置：<span id="modelDirectoryCurrent" role="status">正在读取…</span></p>
+                    <p class="model-path sidebar-note">默认位置：<span id="modelDirectoryDefault">正在读取…</span></p>
+                    <label class="field">
+                        <span>下载文件夹（完整路径）</span>
+                        <input id="modelDirectory" type="text" placeholder="留空使用默认位置" autocomplete="off">
+                        <small class="sidebar-note">保存后立即生效，并在重启后保留。旧模型保留在原位置，不自动搬移。</small>
+                    </label>
+                    <div class="model-storage-actions">
+                        <button id="saveModelDirectoryBtn" class="button ghost compact-button" type="button">保存位置</button>
+                        <button id="resetModelDirectoryBtn" class="button ghost compact-button" type="button">恢复默认</button>
+                    </div>
+                    <p id="selectedModelPaths" class="model-path sidebar-note"></p>
+                    <button id="deleteModelBtn" class="button ghost compact-button" type="button" disabled>删除所选模型</button>
+                    <small class="sidebar-note">仅删除当前下载文件夹内的所选模型（包括手动导入文件和未完成下载）。其他位置的共享缓存不受影响。</small>
+                </details>
+                <label class="check-field">
+                    <input type="checkbox" id="useGpu">
+                    <span>启用显卡加速（语音识别）</span>
+                </label>
+                <div class="field">
+                    <small id="gpuDetected" class="gpu-detected" role="status" aria-live="polite" hidden></small>
+                    <small class="sidebar-note">自动选择显卡与加速方式，不可用时回退 CPU。部分模型仅支持 CPU。</small>
+                    <small class="gpu-runtime-label">显卡驱动安装</small>
+                    <div class="model-storage-actions gpu-runtime-actions">
+                        <button id="gpuRuntimeQuickBtn" class="button ghost compact-button" type="button">一键安装</button>
+                        <button id="gpuRuntimeManualBtn" class="button ghost compact-button" type="button">手动安装</button>
+                    </div>
                 </div>
             </div>
             <div id="sidebarScreenshotSettings" class="mode-note-region"><div class="mode-note-inner"><div class="mode-note-body">
@@ -424,6 +446,19 @@
         </div>
         </details>
 
+        <details id="youtubeCredentialsSection" class="config-section collapsible-section">
+            <summary><span class="settings-title">YouTube 访问凭据（可选）</span></summary>
+            <div class="config-body">
+                <div class="bili-login-row">
+                    <button id="youtubeLoginBtn" class="button secondary compact-button" type="button">打开登录窗口</button>
+                    <button id="youtubeImportBtn" class="button secondary compact-button" type="button">导入 cookies.txt</button>
+                    <button id="youtubeCancelBtn" class="button ghost compact-button" type="button" hidden>取消登录</button>
+                    <button id="youtubeClearBtn" class="button ghost compact-button" type="button">清除凭据</button>
+                </div>
+                <input id="youtubeCookieFile" type="file" accept=".txt,text/plain" hidden>
+                <p id="youtubeStatus" class="bili-login-status" role="status" aria-live="polite"></p>
+            </div>
+        </details>
         <details id="credentialsSection" class="config-section collapsible-section">
             <summary><span class="settings-title">B 站访问凭据（可选）</span></summary>
             <div class="config-body">
@@ -569,6 +604,7 @@
                         <option value="markdown">Markdown 文件</option>
                         <option value="obsidian">Obsidian 笔记</option>
                         <option value="docx">Word 笔记（.docx）</option>
+                        <option value="docx-gongwen">Word 公文样式（.docx）</option>
                         <option value="pdf">PDF 文档（.pdf）</option>
                         <option value="enex">印象笔记 / Evernote（.enex）</option>
                         <option value="png">PNG 图片</option>
@@ -678,6 +714,7 @@
                         <option value="url">视频链接</option>
                         <option value="local">本地视频</option>
                         <option value="audio">音频转笔记</option>
+                        <option value="subtitle">字幕文件</option>
                     </select>
                 </label>
                 <div id="urlField" class="field source-input-field">
@@ -1022,16 +1059,16 @@
 </dialog>
 
 <div id="toastRegion" class="toast-region" aria-live="polite" aria-atomic="true"></div>
-<script src="locales/en.js?v=20261230-2"></script>
+<script src="locales/en.js?v=20261231-2"></script>
 <script src="i18n.js?v=20261207-1"></script>
 <script src="api.js?v=20261206-2"></script>
 <script src="tasks.js?v=20261207-1"></script>
-<script src="settings.js?v=20261207-1"></script>
+<script src="settings.js?v=20261231-1"></script>
 <script src="gpu-runtime.js?v=20261207-1"></script>
-<script src="script.js?v=20261230-2"></script>
+<script src="script.js?v=20261231-3"></script>
 <script src="date-picker.js?v=20261207-1"></script>
 <script src="transcript-review.js?v=20261230-1"></script>
-<script src="note-view.js?v=20261207-1"></script>
+<script src="note-view.js?v=20261231-1"></script>
 <script src="note-tools.js?v=20261207-1"></script>
 <script src="storage-tools.js?v=20261207-1"></script>
 <script src="motion.js?v=20261019-7"></script>

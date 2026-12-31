@@ -1,11 +1,14 @@
 ﻿param(
     [string]$Python = "",
     [switch]$SkipInstall,
-    [string]$NodeExecutable = ''
+    [string]$NodeExecutable = '',
+    [string]$OutputDirectory = ''
 )
 
 $ErrorActionPreference = "Stop"
 $projectRoot = Split-Path -Parent $PSScriptRoot
+if (-not $OutputDirectory) { $OutputDirectory = Join-Path $projectRoot 'dist' }
+$OutputDirectory = [IO.Path]::GetFullPath($OutputDirectory)
 
 if (-not $Python) {
     $Python = Join-Path $projectRoot ".venv\Scripts\python.exe"
@@ -115,7 +118,7 @@ foreach ($dllName in @("msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll",
 # 中间任何一步想数元素个数都会数错。
 $pyiArgs = @(
     "-m", "PyInstaller", "--noconfirm", "--clean", "--onefile", "--noconsole",
-    "--name", "AI-Video-Note",
+    "--name", "AI-Video-Note", "--distpath", $OutputDirectory,
     "--add-data", "frontend;frontend",
     # List skill files explicitly: Python test/import caches can embed private
     # build-machine paths, so never recursively bundle this directory.
@@ -137,6 +140,7 @@ $pyiArgs += @(
     "--collect-data", "faster_whisper",
     "--collect-all", "yt_dlp_ejs",
     "--collect-data", "docx",
+    "--collect-data", "latex2mathml",
     "--collect-all", "sherpa_onnx",
     "--collect-submodules", "mcp.server",
     "--collect-data", "mcp",
@@ -149,12 +153,13 @@ $pyiArgs += @(
 & $Python @pyiArgs
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller 构建失败" }
 
-$target = Join-Path $projectRoot "dist\AI-Video-Note-$version-portable.exe"
-Copy-Item -LiteralPath (Join-Path $projectRoot "dist\AI-Video-Note.exe") -Destination $target -Force
+$target = Join-Path $OutputDirectory "AI-Video-Note-$version-portable.exe"
+$builtExe = Join-Path $OutputDirectory "AI-Video-Note.exe"
+Copy-Item -LiteralPath $builtExe -Destination $target -Force
 # 固定名副本：桌面快捷方式指向它，升级后无需改快捷方式目标
-$latest = Join-Path $projectRoot "dist\AI-Video-Note-portable.exe"
-Copy-Item -LiteralPath (Join-Path $projectRoot "dist\AI-Video-Note.exe") -Destination $latest -Force
-Remove-Item -LiteralPath (Join-Path $projectRoot "dist\AI-Video-Note.exe") -Force
+$latest = Join-Path $OutputDirectory "AI-Video-Note-portable.exe"
+Copy-Item -LiteralPath $builtExe -Destination $latest -Force
+Remove-Item -LiteralPath $builtExe -Force
 
 # 收尾再量一次产物里的 VC++ 运行时版本，作为上面取源的兜底：包内 DLL 在搜索顺序上盖过用户
 # 自己的 System32，一份 2016 年的 base 会让每个用户的转写都崩 0xC0000005（2026-10 群测，

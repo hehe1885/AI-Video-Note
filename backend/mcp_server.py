@@ -737,7 +737,7 @@ async def create_agent_note_job(
 
     可将网页“导出提示词”描述的选项整理为 settings 对象，软件优先使用其中的设置。
     提交前询问用户尚未指定的必要选项（格式、风格、配图），允许用户接受默认值。
-    note_format: markdown/obsidian/docx/pdf/enex/html/txt/png/json；screenshot_density: none/few/medium/many。
+    note_format: markdown/obsidian/docx/docx-gongwen/pdf/enex/html/txt/png/json；screenshot_density: none/few/medium/many。
     ai_commentary_position: none/start/end；未指定时兼容旧 ai_commentary 开关。
     返回 task_id 后等待材料准备，再 claim_agent_note_job、读取全部材料分页，
     用当前聊天模型生成并 submit_agent_note_result 回传。不要调用 summarize_video。
