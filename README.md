@@ -49,7 +49,7 @@
 - **清晰度与附件**：可配置截图视频清晰度、编码和缓存位置；导出时按相应格式保存图片，Obsidian 支持独立附件和相对路径引用。
 
 <p align="center">
-  <img src="docs/images/ai-illustrations-zh.png" alt="AI 配图、视觉核对、自动裁剪与定时截图设置" width="665">
+  <img src="docs/images/ai-illustrations-zh.png" alt="AI 配图、视觉核对、自动裁剪与定时截图设置" width="251">
 </p>
 
 *AI 配图设置示例。视觉核对和自动裁剪需可用的视觉模型，会发送候选图片给所选服务或客户端，可能增加耗时与费用；音频素材没有可提取的视频画面。*

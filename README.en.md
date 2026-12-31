@@ -49,7 +49,7 @@ Bring media import, transcript preparation, illustrated AI notes and document or
 - **Quality and attachments:** configure screenshot video quality, encoding and cache location. Images are saved according to the chosen export format; Obsidian supports separate attachments with relative links.
 
 <p align="center">
-  <img src="docs/images/ai-illustrations-en.png" alt="AI illustrations, visual verification, automatic cropping and timed screenshot settings" width="665">
+  <img src="docs/images/ai-illustrations-en.png" alt="AI illustrations, visual verification, automatic cropping and timed screenshot settings" width="251">
 </p>
 
 *AI illustration settings example. Visual verification and cropping require a working vision model and send candidate images to the selected service or client, which may add processing time and cost. Audio-only sources have no video frames to capture.*
